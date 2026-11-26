@@ -1,0 +1,50 @@
+"""The camera interface. Everything camera-specific lives behind this class,
+so the rest of the backend doesn't care whether events come from the
+emulated base station, Arlo's cloud, or the simulator."""
+from __future__ import annotations
+
+import abc
+from typing import Any, Awaitable, Callable
+
+from starlette.routing import BaseRoute
+
+from ..models import Camera, CameraEvent
+
+EmitEvent = Callable[[CameraEvent], Awaitable[None]]
+UpdateCamera = Callable[[Camera], Awaitable[None]]
+
+
+class CameraSource(abc.ABC):
+    def __init__(self, options: dict[str, Any], emit: EmitEvent, update: UpdateCamera) -> None:
+        self.options = options
+        self.emit = emit                 # call when something happens on a camera
+        self.update_camera = update      # call when camera state (battery, ...) changes
+
+    @abc.abstractmethod
+    async def start(self) -> None: ...
+
+    async def stop(self) -> None:
+        return None
+
+    @abc.abstractmethod
+    async def stream_url(self, camera_id: str) -> str | None:
+        """Something ffmpeg can record from (RTSP URL or file); may wake the camera."""
+
+    async def end_stream(self, camera_id: str) -> None:
+        """Let a battery camera go back to sleep after recording."""
+        return None
+
+    def routes(self) -> list[BaseRoute]:
+        """Extra HTTP routes (e.g. webhooks), mounted under /hooks/."""
+        return []
+
+
+def make_source(options: dict[str, Any], emit: EmitEvent, update: UpdateCamera) -> CameraSource:
+    kind = options.get("type", "simulated")
+    if kind == "simulated":
+        from .simulated import SimulatedSource
+        return SimulatedSource(options, emit, update)
+    if kind == "arlo_local":
+        from .arlo_local import ArloLocalSource
+        return ArloLocalSource(options, emit, update)
+    raise ValueError(f"unknown source type {kind!r}")

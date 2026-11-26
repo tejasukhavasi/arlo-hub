@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0d1013">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Arlo Monitor</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon.svg">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <span class="dot" id="conn" title="Live connection"></span>
+      <h1>Arlo Monitor</h1>
+    </div>
+    <div class="mode" role="radiogroup" aria-label="Security mode">
+      <button data-mode="away" role="radio">Away</button>
+      <button data-mode="home" role="radio">Home</button>
+      <button data-mode="disarmed" role="radio">Off</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="cams" id="cams" aria-label="Cameras"></section>
+
+    <nav class="filters" id="filters" aria-label="Filter events">
+      <button class="chip on" data-filter="all">All</button>
+      <button class="chip" data-filter="alerts">Alerts</button>
+    </nav>
+
+    <section id="timeline" class="timeline" aria-live="polite"></section>
+    <button id="more" class="more" hidden>Load older</button>
+    <p id="empty" class="empty" hidden>No events yet. When a camera triggers, it shows up here.</p>
+  </main>
+
+  <dialog id="detail" class="sheet">
+    <div class="sheet-head">
+      <div>
+        <h2 id="d-title"></h2>
+        <p id="d-sub" class="muted"></p>
+      </div>
+      <button class="close" id="d-close" aria-label="Close">&times;</button>
+    </div>
+    <div class="player" id="d-player">
+      <video id="d-video" controls playsinline preload="metadata"></video>
+      <div class="boxes" id="d-boxes"></div>
+    </div>
+    <ul id="d-dets" class="dets"></ul>
+    <p id="d-msg" class="muted"></p>
+  </dialog>
+
+  <dialog id="login" class="sheet small">
+    <form id="login-form" method="dialog">
+      <h2>Sign in</h2>
+      <p class="muted">Enter the access token from your server's config.</p>
+      <input id="token" type="password" autocomplete="current-password" placeholder="Access token" required>
+      <p id="login-err" class="err" hidden>That token didn't work.</p>
+      <button class="primary" type="submit">Continue</button>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

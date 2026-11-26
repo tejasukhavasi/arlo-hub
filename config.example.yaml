@@ -1,0 +1,63 @@
+# Copy to config.yaml and edit.
+
+server:
+  host: 0.0.0.0
+  port: 8080
+  # Address you open on your phone (your Tailscale name), used for notification links.
+  public_url: http://arlo-server:8080
+  # Optional second lock on top of Tailscale. Generate one with:
+  #   python3 -c "import secrets; print(secrets.token_urlsafe(24))"
+  auth_token: null
+
+storage:
+  data_dir: ./data
+  retention_days: 30
+  max_storage_gb: 100
+
+recording:
+  clip_seconds: 15
+
+# Where camera events come from.
+#   simulated  - fake cameras for development (default)
+#   arlo_local - emulated Arlo base station (arlo-cam-api), fully local
+source:
+  type: simulated
+  interval: 45            # seconds between fake triggers; 0 = only manual triggers
+  # --- for the real cameras, later: ---
+  # type: arlo_local
+  # api_url: http://127.0.0.1:5000
+
+mode: away                # starting mode: away | home | disarmed
+
+detection:
+  sample_frames: 8
+  motion_enabled: true    # confirm PIR triggers with visible pixel motion
+  motion_min_area: 0.005
+  objects_enabled: false  # turn on once a YOLO .onnx model is in models/
+  objects_model: models/yolov8n.onnx
+  objects_min_confidence: 0.5
+
+rules:
+  cooldown_seconds: 60
+  battery_low_percent: 20
+  offline_after_minutes: 30
+  quiet_hours: null       # e.g. "23:00-06:00" -> alerts become normal-priority
+
+ntfy:
+  url: null               # e.g. http://127.0.0.1:2586 once ntfy is installed
+  topic: arlo-monitor
+  token: null
+  attach_snapshot: true
+
+# Per-camera settings, keyed by camera id (serial number for real cameras).
+cameras:
+  front_door:
+    name: Front door
+    arm_modes: [away, home]
+    alert_labels: [person]
+    zones:
+      porch: [[0.0, 0.55], [1.0, 0.55], [1.0, 1.0], [0.0, 1.0]]
+    alert_zones: []       # e.g. [porch] to ignore people on the sidewalk
+  backyard:
+    name: Backyard
+    arm_modes: [away]
