@@ -25,9 +25,28 @@ source:
   interval: 45            # seconds between fake triggers; 0 = only manual triggers
   # --- for the real cameras, later: ---
   # type: arlo_local
-  # api_url: http://127.0.0.1:5000
+  # api_url: http://127.0.0.1:5000        # how THIS app reaches arlo-cam-api
+  # camera_api_base: http://172.14.0.1:5000  # how the CAMERA reaches it (AP gateway) for snapshot uploads
+  # rtsp_url: "rtsp://{ip}/live"          # 4K models (VMC5040) use port 555
+  # rtp_audio_port: 5000                  # where talk-back audio is sent
+  # poll_seconds: 300                     # how often to refresh battery/signal
 
 mode: away                # starting mode: away | home | disarmed
+
+# On-demand live view. Battery cameras don't stream continuously; "Live" wakes
+# the camera, pulls RTSP, and serves HLS. Needs GStreamer (gst-launch-1.0).
+live:
+  enabled: true
+  segment_seconds: 1      # smaller = lower latency, more segments
+  idle_timeout: 45        # stop the stream this many seconds after the last viewer
+  max_seconds: 300        # hard cap per session, to protect the battery
+  # external_hls: http://127.0.0.1:1984/api/stream.m3u8?src={id}  # use go2rtc/MediaMTX for WebRTC-grade latency
+
+# Two-way audio ("Call"). EXPERIMENTAL - the camera can drop audio if it is also
+# video-streaming, so a call is audio-only by default. Needs ffmpeg.
+audio:
+  talk_enabled: false
+  start_video: false
 
 detection:
   sample_frames: 8

@@ -28,10 +28,31 @@ class CameraSource(abc.ABC):
 
     @abc.abstractmethod
     async def stream_url(self, camera_id: str) -> str | None:
-        """Something ffmpeg can record from (RTSP URL or file); may wake the camera."""
+        """Something ffmpeg/gstreamer can read from (RTSP URL or file).
+
+        May wake a battery camera and tell it to start streaming. Used both for
+        event-triggered recording and for on-demand live view.
+        """
 
     async def end_stream(self, camera_id: str) -> None:
-        """Let a battery camera go back to sleep after recording."""
+        """Let a battery camera go back to sleep after streaming."""
+        return None
+
+    # ---- optional capabilities (overridden where supported) ----------
+    async def camera_ip(self, camera_id: str) -> str | None:
+        """The camera's current IP, if known (used for the audio backchannel)."""
+        return None
+
+    async def snapshot(self, camera_id: str) -> bytes | None:
+        """A fresh still image as JPEG bytes, or None if unsupported/unavailable."""
+        return None
+
+    async def set_talk(self, camera_id: str, on: bool) -> None:
+        """Enable/disable the two-way-audio path (camera speaker/mic)."""
+        return None
+
+    def audio_target(self, camera_id: str) -> str | None:
+        """Where to send talk-back audio, e.g. 'rtp://<ip>:5000'."""
         return None
 
     def routes(self) -> list[BaseRoute]:

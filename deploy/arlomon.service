@@ -1,15 +1,16 @@
-# systemd unit for the Linux server. Install with:
-#   sudo cp deploy/arlomon.service /etc/systemd/system/
-#   sudo systemctl daemon-reload && sudo systemctl enable --now arlomon
+# arlomon monitoring app + web UI. Installed by deploy/install-services.sh.
+#   sudo systemctl status arlomon
+#   journalctl -u arlomon -f
 [Unit]
 Description=Arlo Monitor
-After=network-online.target
+After=network-online.target arlo-cam-api.service
 Wants=network-online.target
 
 [Service]
-User=arlomon
-WorkingDirectory=/opt/arlo-monitor
-ExecStart=/opt/arlo-monitor/.venv/bin/python -m arlomon --config /opt/arlo-monitor/config.yaml
+User=teja
+Group=teja
+WorkingDirectory=/home/teja/arlo-monitor
+ExecStart=/home/teja/arlo-monitor/.venv/bin/python -m arlomon --config /home/teja/arlo-monitor/config.yaml
 Restart=always
 RestartSec=5
 

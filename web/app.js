@@ -1,18 +1,13 @@
-// Arlo Monitor web app: timeline, cameras, mode control, live updates.
-const $ = (s, el = document) => el.querySelector(s);
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+// Arlo Monitor web app: camera grid (trigger interfaces), timeline, mode, live updates.
+import { $, esc, api, toast } from "./util.js";
+import { openLive, closeLive, initLive, snapNow } from "./live.js";
+import { openCall, initCall } from "./call.js";
 
 const state = { cameras: new Map(), events: [], filter: "all", oldest: null, loading: false };
 
-async function api(path, opts = {}) {
-  const res = await fetch(path, { credentials: "same-origin", headers: { "Content-Type": "application/json" }, ...opts });
-  if (res.status === 401) { showLogin(); throw new Error("unauthorized"); }
-  if (!res.ok) throw new Error(`${res.status} ${path}`);
-  return res.json();
-}
-
 // ---------- login ----------
 function showLogin() { const d = $("#login"); if (!d.open) d.showModal(); }
+window.addEventListener("arlomon:unauthorized", showLogin);
 $("#login-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const res = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: $("#token").value }) });
@@ -31,18 +26,47 @@ document.querySelectorAll(".mode button").forEach((b) => b.addEventListener("cli
 }));
 
 // ---------- cameras ----------
+function tileImage(c) { return c.snapshot_url || c.thumb_url || null; }
+
 function renderCameras() {
   const el = $("#cams");
   el.innerHTML = [...state.cameras.values()].map((c) => {
     const low = c.battery != null && c.battery <= 20;
-    return `<button class="cam ${c.online ? "" : "offline"}" data-cam="${esc(c.id)}">
-      <div class="img" style="background-image:${c.thumb_url ? `url('${esc(c.thumb_url)}')` : "none"}"></div>
-      <div class="meta"><span class="name">${esc(c.name)}</span>
-        <span class="stats">${c.battery != null ? `<span class="${low ? "low" : ""}">${c.battery}%</span>` : ""}${c.signal != null ? `<span>${"▮".repeat(c.signal)}${"▯".repeat(Math.max(0, 4 - c.signal))}</span>` : ""}</span>
-      </div></button>`;
+    const img = tileImage(c);
+    const sig = c.signal != null ? `<span class="sig">${"▮".repeat(c.signal)}${"▯".repeat(Math.max(0, 4 - c.signal))}</span>` : "";
+    const bat = c.battery != null ? `<span class="${low ? "low" : ""}">${c.battery}%</span>` : "";
+    return `<article class="cam ${c.online ? "" : "offline"}">
+      <button class="img" data-live="${esc(c.id)}" style="background-image:${img ? `url('${esc(img)}')` : "none"}" aria-label="Live view of ${esc(c.name)}">
+        <span class="play">▶</span>
+      </button>
+      <div class="meta">
+        <button class="name" data-filter="cam:${esc(c.id)}">${esc(c.name)}</button>
+        <span class="stats">${bat}${sig}</span>
+      </div>
+      <div class="actions">
+        <button data-live="${esc(c.id)}">Live</button>
+        ${c.can_talk ? `<button data-call="${esc(c.id)}">Call</button>` : ""}
+        <button class="icon" data-snap="${esc(c.id)}" title="Refresh snapshot" aria-label="Refresh snapshot">⟳</button>
+      </div>
+    </article>`;
   }).join("");
-  el.querySelectorAll(".cam").forEach((b) => b.addEventListener("click", () => setFilter(`cam:${b.dataset.cam}`)));
-  // camera filter chips
+
+  el.querySelectorAll("[data-live]").forEach((b) => b.addEventListener("click", () => {
+    const c = state.cameras.get(b.dataset.live);
+    openLive(b.dataset.live, c?.name || b.dataset.live, { talk: c?.can_talk ? openCall : null });
+  }));
+  el.querySelectorAll("[data-call]").forEach((b) => b.addEventListener("click", () => {
+    const c = state.cameras.get(b.dataset.call);
+    openCall(b.dataset.call, c?.name || b.dataset.call);
+  }));
+  el.querySelectorAll("[data-snap]").forEach((b) => b.addEventListener("click", async () => {
+    b.classList.add("spin");
+    const url = await snapNow(b.dataset.snap);
+    b.classList.remove("spin");
+    if (url) applySnapshot(b.dataset.snap, url);
+  }));
+  el.querySelectorAll(".name").forEach((b) => b.addEventListener("click", () => setFilter(`cam:${b.dataset.filter.slice(4)}`)));
+
   const f = $("#filters");
   f.querySelectorAll("[data-filter^='cam:']").forEach((x) => x.remove());
   for (const c of state.cameras.values()) {
@@ -52,6 +76,11 @@ function renderCameras() {
     b.addEventListener("click", () => setFilter(b.dataset.filter));
     f.appendChild(b);
   }
+}
+
+function applySnapshot(id, url) {
+  const c = state.cameras.get(id);
+  if (c) { c.snapshot_url = url; renderCameras(); }
 }
 
 // ---------- timeline ----------
@@ -125,7 +154,7 @@ function setFilter(f) {
 }
 $("#filters").addEventListener("click", (e) => { const c = e.target.closest(".chip"); if (c && !c.dataset.filter.startsWith("cam:")) setFilter(c.dataset.filter); });
 
-// ---------- detail ----------
+// ---------- event detail ----------
 async function openEvent(id) {
   let e = state.events.find((x) => x.id === id);
   try { e = await api(`/api/events/${encodeURIComponent(id)}`); } catch { if (!e) return; }
@@ -151,13 +180,6 @@ $("#d-video").addEventListener("pause", () => { $("#d-boxes").style.opacity = "1
 function route() { const m = location.hash.match(/^#event\/(.+)$/); if (m) openEvent(m[1]); else closeEvent(); }
 window.addEventListener("hashchange", route);
 
-// ---------- toast ----------
-let toastTimer;
-function toast(msg, cls = "") {
-  const t = $("#toast"); t.textContent = msg; t.className = `toast ${cls}`; t.hidden = false;
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), 4000);
-}
-
 // ---------- live updates ----------
 let es;
 function connectLive() {
@@ -175,7 +197,7 @@ function connectLive() {
     if (msg.type === "event") {
       state.events.unshift(msg.event);
       const cam = state.cameras.get(msg.event.camera_id);
-      if (cam && msg.event.thumb_url) { cam.thumb_url = msg.event.thumb_url; renderCameras(); }
+      if (cam && msg.event.thumb_url && !cam.snapshot_url) { cam.thumb_url = msg.event.thumb_url; renderCameras(); }
       renderTimeline(msg.event.id);
     }
     if (msg.type === "signal") toast(`${msg.signal.title}${msg.signal.message ? " — " + msg.signal.message : ""}`, msg.signal.severity);
@@ -192,6 +214,9 @@ async function boot() {
     connectLive(); route();
   } catch (e) { if (e.message !== "unauthorized") toast("Can't reach the server"); }
 }
+
+initLive({ onSnapshot: applySnapshot });
+initCall();
 document.addEventListener("visibilitychange", () => { if (!document.hidden && es?.readyState === 2) boot(); });
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 boot();

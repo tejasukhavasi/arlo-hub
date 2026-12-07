@@ -9,6 +9,7 @@ from pathlib import Path
 from .bus import Bus
 from .config import Config
 from .detection import Analyzer
+from .live import LiveManager
 from .models import Camera, CameraEvent, EventKind, Mode, Severity, Signal
 from .notify import Notifier, make_notifiers
 from .recorder import extract_thumbnail, record_clip
@@ -30,6 +31,12 @@ class Monitor:
         self.analyzer = Analyzer(cfg.detection)
         self.notifiers = notifiers if notifiers is not None else make_notifiers(cfg.ntfy)
         self.source: CameraSource = make_source(cfg.source, self.on_event, self.on_camera)
+        self.live = LiveManager(
+            self.source, cfg.data_dir / "live",
+            segment_seconds=cfg.live.segment_seconds, playlist_files=cfg.live.playlist_files,
+            idle_timeout=cfg.live.idle_timeout, max_seconds=cfg.live.max_seconds,
+            start_timeout=cfg.live.start_timeout, external_hls=cfg.live.external_hls,
+        ) if cfg.live.enabled else None
         self._busy: dict[str, asyncio.Lock] = {}
         self._tasks: list[asyncio.Task] = []
         self._inflight: set[asyncio.Task] = set()
@@ -48,16 +55,34 @@ class Monitor:
     # ---- lifecycle ---------------------------------------------------
     async def start(self) -> None:
         await self.source.start()
+        if self.live:
+            self.live.start()
         self._tasks = [asyncio.create_task(self._health_loop()),
                        asyncio.create_task(self._retention_loop())]
 
     async def stop(self) -> None:
         for t in self._tasks:
             t.cancel()
+        if self.live:
+            await self.live.shutdown()
         await self.source.stop()
         if self._inflight:
             await asyncio.gather(*self._inflight, return_exceptions=True)
         self.store.close()
+
+    # ---- on-demand snapshot ------------------------------------------
+    async def snapshot(self, camera_id: str) -> str | None:
+        """Ask the camera for a still, store it as the tile image, return its URL."""
+        data = await self.source.snapshot(camera_id)
+        if not data:
+            return None
+        rel = self.store.save_snapshot(camera_id, data)
+        url = f"/media/{rel}?t={int(time.time())}"
+        cam = self.store.get_camera(camera_id)
+        if cam:
+            self.bus.publish("live", {"type": "camera",
+                                      "camera": {**cam.to_dict(), "snapshot_url": url}})
+        return url
 
     async def drain(self) -> None:
         """Wait for in-flight event processing (used by tests)."""

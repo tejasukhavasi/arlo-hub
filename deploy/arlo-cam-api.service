@@ -1,0 +1,18 @@
+# The emulated Arlo base station (brianschrameck/arlo-cam-api fork).
+# Talks to the cameras on the AP subnet and calls arlomon's webhooks.
+# Requires the AP to be up first. Installed by deploy/install-services.sh.
+[Unit]
+Description=Arlo cam API (emulated base station)
+After=arlo-ap.service
+Requires=arlo-ap.service
+
+[Service]
+User=teja
+Group=teja
+WorkingDirectory=/home/teja/arlo-hub-test/arlo-cam-api
+ExecStart=/home/teja/arlo-hub-test/venv/bin/python server.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

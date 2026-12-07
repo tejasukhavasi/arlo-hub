@@ -38,6 +38,7 @@
     <p id="empty" class="empty" hidden>No events yet. When a camera triggers, it shows up here.</p>
   </main>
 
+  <!-- Event detail: recorded motion clip -->
   <dialog id="detail" class="sheet">
     <div class="sheet-head">
       <div>
@@ -52,6 +53,41 @@
     </div>
     <ul id="d-dets" class="dets"></ul>
     <p id="d-msg" class="muted"></p>
+  </dialog>
+
+  <!-- On-demand live view -->
+  <dialog id="live" class="sheet">
+    <div class="sheet-head">
+      <div>
+        <h2 id="l-title"></h2>
+        <p id="l-sub" class="muted">Live</p>
+      </div>
+      <button class="close" id="l-close" aria-label="Close">&times;</button>
+    </div>
+    <div class="player">
+      <video id="l-video" controls autoplay playsinline muted></video>
+      <div class="spinner" id="l-spin"><span></span><p id="l-status">Waking the camera…</p></div>
+    </div>
+    <div class="live-actions">
+      <button id="l-snap" class="ghost">Snapshot</button>
+      <button id="l-call" class="ghost" hidden>Talk</button>
+    </div>
+  </dialog>
+
+  <!-- Two-way audio -->
+  <dialog id="call" class="sheet small">
+    <div class="sheet-head">
+      <div><h2 id="c-title"></h2><p class="muted">Two-way audio · experimental</p></div>
+      <button class="close" id="c-close" aria-label="Close">&times;</button>
+    </div>
+    <div class="call-body">
+      <div class="call-viz" id="c-viz"><span></span><span></span><span></span><span></span><span></span></div>
+      <p id="c-status" class="muted">Connecting…</p>
+      <div class="call-actions">
+        <button id="c-mute" class="ghost" disabled>Mute</button>
+        <button id="c-hang" class="danger">Hang up</button>
+      </div>
+    </div>
   </dialog>
 
   <dialog id="login" class="sheet small">

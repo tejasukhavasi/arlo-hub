@@ -145,6 +145,22 @@ class Store:
                           "ORDER BY ts DESC LIMIT 1", (camera_id,))
         return rows[0]["thumb"] if rows else None
 
+    # ---- on-demand snapshots (the camera tile image) -----------------
+    def save_snapshot(self, camera_id: str, data: bytes) -> str:
+        """Store a still for a camera's tile; returns its media-relative path."""
+        safe = "".join(c for c in camera_id if c.isalnum() or c in "-_") or "cam"
+        p = self.media_dir / "snapshots" / f"{safe}.jpg"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+        rel = self.rel(p)
+        self.set_setting(f"snap:{camera_id}", rel)
+        self.set_setting(f"snapts:{camera_id}", str(time.time()))
+        return rel
+
+    def snapshot_rel(self, camera_id: str) -> str | None:
+        rel = self.get_setting(f"snap:{camera_id}")
+        return rel if rel and (self.media_dir / rel).exists() else None
+
     # ---- signals -----------------------------------------------------
     def add_signal(self, s: Signal) -> None:
         self._exec("INSERT INTO signals VALUES (?,?,?,?,?,?,?,?)",

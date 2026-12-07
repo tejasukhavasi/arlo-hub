@@ -1,0 +1,67 @@
+"""API tests for the new camera-control routes (live, snapshot, talk flags)."""
+from starlette.testclient import TestClient
+
+from arlomon.api import create_app
+from arlomon.config import AudioConfig, CameraConfig, Config, LiveConfig
+from arlomon.service import Monitor
+
+
+def make(tmp_path, **kw):
+    cfg = Config(data_dir=tmp_path, clip_seconds=2,
+                 source={"type": "simulated", "interval": 0},
+                 cameras={"front_door": CameraConfig(name="Front door")}, **kw)
+    return cfg, Monitor(cfg)
+
+
+def test_cameras_expose_capabilities(tmp_path):
+    cfg, mon = make(tmp_path, audio=AudioConfig(talk_enabled=True))
+    with TestClient(create_app(cfg, mon)) as c:
+        cams = {x["id"]: x for x in c.get("/api/cameras").json()}
+        fd = cams["front_door"]
+        assert "can_live" in fd and "snapshot_url" in fd
+        assert fd["can_talk"] is True            # talk enabled + no capability list
+
+
+def test_talk_disabled_by_default(tmp_path):
+    cfg, mon = make(tmp_path)
+    with TestClient(create_app(cfg, mon)) as c:
+        cams = {x["id"]: x for x in c.get("/api/cameras").json()}
+        assert cams["front_door"]["can_talk"] is False
+
+
+def test_snapshot_route_returns_url(tmp_path):
+    cfg, mon = make(tmp_path)
+    with TestClient(create_app(cfg, mon)) as c:
+        r = c.post("/api/cameras/front_door/snapshot")
+        assert r.status_code == 200
+        url = r.json()["snapshot_url"]
+        assert url.startswith("/media/snapshots/front_door.jpg")
+        # and it now shows up as the tile image
+        cams = {x["id"]: x for x in c.get("/api/cameras").json()}
+        assert cams["front_door"]["snapshot_url"].startswith("/media/snapshots/front_door.jpg")
+
+
+def test_snapshot_unknown_camera_404(tmp_path):
+    cfg, mon = make(tmp_path)
+    with TestClient(create_app(cfg, mon)) as c:
+        assert c.post("/api/cameras/nope/snapshot").status_code == 404
+
+
+def test_live_unknown_camera_404(tmp_path):
+    cfg, mon = make(tmp_path)
+    with TestClient(create_app(cfg, mon)) as c:
+        assert c.post("/api/cameras/nope/live").status_code == 404
+
+
+def test_live_disabled_returns_503(tmp_path):
+    cfg, mon = make(tmp_path, live=LiveConfig(enabled=False))
+    with TestClient(create_app(cfg, mon)) as c:
+        assert c.post("/api/cameras/front_door/live").status_code == 503
+        assert c.get("/api/cameras").json()[0]["can_live"] is False
+
+
+def test_live_file_rejects_traversal(tmp_path):
+    cfg, mon = make(tmp_path)
+    with TestClient(create_app(cfg, mon)) as c:
+        assert c.get("/live/front_door/..%2f..%2fsecret").status_code in (400, 404)
+        assert c.get("/live/front_door/missing.m3u8").status_code == 404

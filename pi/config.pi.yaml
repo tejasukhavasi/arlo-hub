@@ -1,0 +1,53 @@
+# arlomon config for the Raspberry Pi hub.
+server:
+  host: 0.0.0.0
+  port: 8080
+  # Change to the Tailscale name once that's set up, e.g. http://arlo-hub:8080
+  public_url: http://arlo-hub.local:8080
+  auth_token: null            # add a token when exposing beyond the LAN/Tailscale
+
+storage:
+  data_dir: /home/teja/arlo-data
+  retention_days: 30
+  max_storage_gb: 180         # SSD is ~230 GB; leave headroom
+
+recording:
+  clip_seconds: 15
+
+# Real cameras via the emulated base station (arlo-cam-api on this Pi).
+source:
+  type: arlo_local
+  api_url: http://127.0.0.1:5000
+  camera_api_base: http://172.14.0.1:5000   # AP gateway the cameras use for snapshot uploads
+  rtsp_url: "rtsp://{ip}/live"
+  rtp_audio_port: 5000
+
+mode: away
+
+# On-demand live view (needs GStreamer: sudo apt install gstreamer1.0-tools
+# gstreamer1.0-plugins-good gstreamer1.0-plugins-bad).
+live:
+  enabled: true
+  segment_seconds: 1
+  idle_timeout: 45
+  max_seconds: 300
+
+# Two-way audio ("Call"), experimental. Flip to true to try it (needs ffmpeg).
+audio:
+  talk_enabled: false
+  start_video: false
+
+detection:
+  sample_frames: 8
+  motion_enabled: true
+  objects_enabled: false      # turn on after dropping a YOLO .onnx in models/
+
+rules:
+  cooldown_seconds: 60
+  battery_low_percent: 20
+  offline_after_minutes: 30
+
+ntfy:
+  url: null                   # set once ntfy is installed on the Pi
+
+cameras: {}                   # per-camera arm_modes/zones added after migration

@@ -1,15 +1,27 @@
 """Adapter for an emulated Arlo base station (arlo-cam-api and its forks).
 
-STATUS: DRAFT - written before the cameras were on the network. The overall
-flow follows what the arlo-cam-api projects describe (cameras register with
-the emulated base station, it calls webhooks on motion/status/button, and
-video is pulled from the camera over RTSP), but the exact REST paths,
-webhook payload fields and RTSP URL must be checked against the
-api.postman_collection.json, server.py and config.yaml of the arlo-cam-api
-version we end up running. Every guess is kept in one of the dicts/templates
-below so it can be corrected in config without code changes.
+Verified against the brianschrameck/arlo-cam-api fork (the one we run on the
+Pi). The REST API is served by Flask on port 5000 and is rooted at ``/device``
+(NOT ``/camera`` - that path 404s). The cameras register with the emulated
+base station over TCP 4000; the base station then calls the webhooks below on
+motion/status/button, and video is pulled from the camera over RTSP.
 
-Point arlo-cam-api's webhook settings at this server, e.g.
+Real endpoints used here (see api/api.py in the fork):
+    GET  /device                      -> [{ip, hostname, serial_number, friendly_name}]
+    GET  /device/<serial>             -> status dict (BatPercent, SignalStrengthIndicator, ...)
+    POST /device/<serial>/statusrequest   (no body) -> ask the camera to refresh status
+    POST /device/<serial>/registerset {SetValues...} -> set registers (we use UserStreamActive)
+    POST /device/<serial>/snapshot    {"url": ...}   -> camera uploads a JPEG to that URL
+    POST /device/<serial>/audiomic    {"enabled": bool}
+    POST /device/<serial>/audiospeaker {"enabled": bool}
+    GET  /snapshot/<id>               -> the uploaded JPEG (served once, then deleted)
+
+Streaming: the camera serves RTSP at rtsp://<camera-ip>/live (port 554; 4K
+models use 555). For battery cameras we first poke UserStreamActive=1 so the
+camera wakes and starts its RTSP server, then release it with
+UserStreamActive=0 so it can go back to sleep.
+
+Point the fork's config.yaml webhooks at this server, e.g.
     MotionRecordingWebHookUrl: http://<server>:8080/hooks/arlo/motion
     StatusUpdateWebHookUrl:    http://<server>:8080/hooks/arlo/status
     RegistrationWebHookUrl:    http://<server>:8080/hooks/arlo/registered
@@ -22,6 +34,7 @@ import asyncio
 import json
 import logging
 import time
+import urllib.error
 import urllib.request
 from typing import Any
 
@@ -34,16 +47,30 @@ from .base import CameraSource
 
 log = logging.getLogger(__name__)
 
-# UNVERIFIED defaults; override under source.endpoints in config.yaml
+# Endpoint templates, verified against brianschrameck/arlo-cam-api. Override any
+# of them under source.endpoints in config.yaml if you run a different fork.
 DEFAULT_ENDPOINTS = {
-    "list": "GET /camera",
-    "start_stream": "POST /camera/{serial}/userstreamactive",
-    "stop_stream": None,
-    "status": "POST /camera/{serial}/statusrequest",
+    "list": "GET /device",
+    "device": "GET /device/{serial}",
+    "status_request": "POST /device/{serial}/statusrequest",
+    "register_set": "POST /device/{serial}/registerset",
+    "snapshot": "POST /device/{serial}/snapshot",
+    "snapshot_get": "GET /snapshot/{serial}",
+    "mic": "POST /device/{serial}/audiomic",
+    "speaker": "POST /device/{serial}/audiospeaker",
 }
 DEFAULT_RTSP = "rtsp://{ip}/live"
+# Register written to start/stop a user-initiated (on-demand) stream. The fork
+# left the dedicated endpoint a no-op, so we drive it through registerset.
+STREAM_START = {"UserStreamActive": 1}
+STREAM_STOP = {"UserStreamActive": 0}
 
 SERIAL_KEYS = ("serial_number", "SerialNumber", "serial", "id")
+NAME_KEYS = ("friendly_name", "FriendlyName", "name", "hostname")
+IP_KEYS = ("ip", "IPAddr", "ip_address", "IPAddress")
+MODEL_KEYS = ("model_number", "ModelNumber", "model", "SystemModelNumber")
+BATTERY_KEYS = ("BatPercent", "battery_percent", "battery")
+SIGNAL_KEYS = ("SignalStrengthIndicator", "signal_strength", "signal")
 
 
 def _first(d: dict[str, Any], keys, default=None):
@@ -57,55 +84,98 @@ class ArloLocalSource(CameraSource):
     def __init__(self, options, emit, update) -> None:
         super().__init__(options, emit, update)
         self.api = options.get("api_url", "http://127.0.0.1:5000").rstrip("/")
+        # What the *camera* uses to reach the base station for snapshot uploads.
+        # The camera is on the AP subnet, so it must use the Pi's gateway IP,
+        # not 127.0.0.1. Defaults to the AP gateway from pi/arlo-dnsmasq.conf.
+        self.camera_api = options.get("camera_api_base", "http://172.14.0.1:5000").rstrip("/")
         self.endpoints = {**DEFAULT_ENDPOINTS, **(options.get("endpoints") or {})}
         self.rtsp_template = options.get("rtsp_url", DEFAULT_RTSP)
+        self.stream_start = options.get("stream_start", STREAM_START)
+        self.stream_stop = options.get("stream_stop", STREAM_STOP)
+        self.rtp_audio_port = int(options.get("rtp_audio_port", 5000))
         self.poll_seconds = float(options.get("poll_seconds", 300))
+        self.snapshot_wait = float(options.get("snapshot_wait_seconds", 12))
         self.cams: dict[str, Camera] = {}
         self._task: asyncio.Task | None = None
 
     # ---- REST calls to the emulated base station ---------------------
-    def _call_sync(self, name: str, **fmt) -> Any:
+    def _call_sync(self, name: str, body: dict | None = None, **fmt) -> Any:
         spec = self.endpoints.get(name)
         if not spec:
             return None
         method, path = spec.split(" ", 1)
-        req = urllib.request.Request(self.api + path.format(**fmt), method=method)
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(
+            self.api + path.format(**fmt), data=data, method=method,
+            headers={"Content-Type": "application/json"} if data is not None else {})
         with urllib.request.urlopen(req, timeout=15) as r:
-            body = r.read()
-        return json.loads(body) if body else None
+            raw = r.read()
+        return json.loads(raw) if raw else None
 
-    async def _call(self, name: str, **fmt) -> Any:
+    async def _call(self, name: str, body: dict | None = None, quiet: bool = False, **fmt) -> Any:
         try:
-            return await asyncio.to_thread(self._call_sync, name, **fmt)
+            return await asyncio.to_thread(self._call_sync, name, body, **fmt)
         except Exception as e:  # network / format problems shouldn't kill the server
-            log.warning("arlo-cam-api %s failed: %s", name, e)
+            if not quiet:
+                log.warning("arlo-cam-api %s failed: %s", name, e)
             return None
 
+    # ---- camera bookkeeping ------------------------------------------
     def _camera_from(self, d: dict[str, Any]) -> Camera | None:
         serial = _first(d, SERIAL_KEYS)
         if not serial:
             log.warning("payload without serial: %s", d)
             return None
-        cam = self.cams.get(serial) or Camera(serial, _first(d, ("friendly_name", "name"), serial))
-        cam.model = _first(d, ("model_number", "ModelNumber", "model"), cam.model) or ""
-        bat = _first(d, ("BatPercent", "battery_percent", "battery"))
-        cam.battery = int(bat) if bat is not None else cam.battery
-        sig = _first(d, ("SignalStrengthIndicator", "signal_strength", "signal"))
-        cam.signal = int(sig) if sig is not None else cam.signal
-        ip = _first(d, ("ip", "IPAddr", "ip_address"))
+        cam = self.cams.get(serial) or Camera(serial, _first(d, NAME_KEYS, serial))
+        name = _first(d, NAME_KEYS)
+        if name:
+            cam.name = name
+        cam.model = _first(d, MODEL_KEYS, cam.model) or ""
+        bat = _first(d, BATTERY_KEYS)
+        if bat is not None:
+            try:
+                cam.battery = int(bat)
+            except (TypeError, ValueError):
+                pass
+        sig = _first(d, SIGNAL_KEYS)
+        if sig is not None:
+            try:
+                cam.signal = int(sig)
+            except (TypeError, ValueError):
+                pass
+        ip = _first(d, IP_KEYS)
         if ip:
             cam.extra["ip"] = ip
+        caps = d.get("Capabilities")
+        if isinstance(caps, list):
+            cam.extra["capabilities"] = caps
         cam.online, cam.last_seen = True, time.time()
         self.cams[serial] = cam
         return cam
+
+    async def _ip(self, camera_id: str) -> str | None:
+        cam = self.cams.get(camera_id)
+        ip = cam.extra.get("ip") if cam else None
+        if not ip:
+            await self.refresh()
+            cam = self.cams.get(camera_id)
+            ip = cam.extra.get("ip") if cam else None
+        return ip
 
     async def refresh(self) -> None:
         data = await self._call("list")
         items = data if isinstance(data, list) else (data or {}).get("cameras", [])
         for d in items or []:
             cam = self._camera_from(d)
-            if cam:
-                await self.update_camera(cam)
+            if not cam:
+                continue
+            # Merge in the richer per-device status (battery, signal, ...).
+            status = await self._call("device", quiet=True, serial=cam.id)
+            if isinstance(status, dict) and status:
+                self._camera_from({**status, "serial_number": cam.id,
+                                   "ip": cam.extra.get("ip")})
+                cam = self.cams[cam.id]
+            await self.update_camera(cam)
 
     async def start(self) -> None:
         await self.refresh()
@@ -118,23 +188,71 @@ class ArloLocalSource(CameraSource):
     async def _poll(self) -> None:
         while True:
             await asyncio.sleep(self.poll_seconds)
-            await self.refresh()
+            try:
+                # Ask each camera to push a fresh status, then re-read the list.
+                for cid in list(self.cams):
+                    await self._call("status_request", quiet=True, serial=cid)
+                await self.refresh()
+            except Exception:
+                log.exception("arlo-cam-api poll failed")
+
+    # ---- capabilities used by recorder / live / talk ----------------
+    async def camera_ip(self, camera_id: str) -> str | None:
+        return await self._ip(camera_id)
 
     async def stream_url(self, camera_id: str) -> str | None:
-        cam = self.cams.get(camera_id)
-        ip = cam.extra.get("ip") if cam else None
+        ip = await self._ip(camera_id)
         if not ip:
-            await self.refresh()
-            cam = self.cams.get(camera_id)
-            ip = cam.extra.get("ip") if cam else None
-        if not ip:
-            log.error("no IP known for camera %s", camera_id)
+            log.error("no IP known for camera %s; is it registered?", camera_id)
             return None
-        await self._call("start_stream", serial=camera_id)
+        # Wake the camera and ask it to start its RTSP server.
+        await self._call("register_set", body=dict(self.stream_start), serial=camera_id)
         return self.rtsp_template.format(ip=ip, serial=camera_id)
 
     async def end_stream(self, camera_id: str) -> None:
-        await self._call("stop_stream", serial=camera_id)
+        await self._call("register_set", body=dict(self.stream_stop), quiet=True,
+                         serial=camera_id)
+
+    async def snapshot(self, camera_id: str) -> bytes | None:
+        """Ask the camera for a still and return the JPEG bytes."""
+        dest = f"{self.camera_api}/snapshot/{camera_id}/"
+        ok = await self._call("snapshot", body={"url": dest}, serial=camera_id)
+        if ok is None:
+            return None
+        deadline = time.monotonic() + self.snapshot_wait
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.5)
+            jpg = await asyncio.to_thread(self._get_snapshot_bytes, camera_id)
+            if jpg:
+                return jpg
+        log.info("snapshot for %s did not arrive within %ss", camera_id, self.snapshot_wait)
+        return None
+
+    def _get_snapshot_bytes(self, camera_id: str) -> bytes | None:
+        spec = self.endpoints.get("snapshot_get")
+        if not spec:
+            return None
+        _, path = spec.split(" ", 1)
+        try:
+            with urllib.request.urlopen(self.api + path.format(serial=camera_id), timeout=10) as r:
+                if r.status != 200:
+                    return None
+                data = r.read()
+                return data or None
+        except urllib.error.HTTPError:
+            return None  # 400 = not uploaded yet
+        except Exception:
+            return None
+
+    async def set_talk(self, camera_id: str, on: bool) -> None:
+        """Enable/disable the camera speaker (and mic) for two-way audio."""
+        await self._call("speaker", body={"enabled": bool(on)}, quiet=not on, serial=camera_id)
+        await self._call("mic", body={"enabled": bool(on)}, quiet=not on, serial=camera_id)
+
+    def audio_target(self, camera_id: str) -> str | None:
+        cam = self.cams.get(camera_id)
+        ip = cam.extra.get("ip") if cam else None
+        return f"rtp://{ip}:{self.rtp_audio_port}" if ip else None
 
     # ---- webhooks from the emulated base station ---------------------
     def routes(self):
@@ -146,7 +264,7 @@ class ArloLocalSource(CameraSource):
             log.debug("webhook %s: %s", kind, payload)
             cam = self._camera_from(payload if isinstance(payload, dict) else {})
             if not cam:
-                return JSONResponse({"ok": False}, 400)
+                return JSONResponse({"ok": False, "error": "no serial in payload"}, 400)
             await self.update_camera(cam)
             ev_kind = {"motion": EventKind.MOTION, "button": EventKind.BUTTON,
                        "audio": EventKind.AUDIO}.get(kind)

@@ -1,0 +1,18 @@
+# Fake-base-station access point (wlan0 + hostapd + dnsmasq).
+# Enable ONLY when the real SmartHub is powered off. Installed by
+# deploy/install-services.sh. Toggle at runtime with:
+#   sudo systemctl start arlo-ap     # cameras move onto the Pi
+#   sudo systemctl stop  arlo-ap     # wlan0 returns to NetworkManager
+[Unit]
+Description=Arlo fake base station AP (hostapd + dnsmasq)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/home/teja/arlo-monitor/pi/ap-up.sh
+ExecStop=/home/teja/arlo-monitor/pi/ap-down.sh
+
+[Install]
+WantedBy=multi-user.target

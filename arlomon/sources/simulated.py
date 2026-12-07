@@ -97,6 +97,25 @@ class SimulatedSource(CameraSource):
         for p in self._tmp.glob(f"{camera_id}-*.mp4"):
             p.unlink(missing_ok=True)
 
+    async def camera_ip(self, camera_id: str) -> str | None:
+        return "127.0.0.1" if camera_id in self.cams else None
+
+    async def snapshot(self, camera_id: str) -> bytes | None:
+        if camera_id not in self.cams:
+            return None
+
+        def render() -> bytes | None:
+            w, h = 640, 360
+            img = np.zeros((h, w, 3), np.uint8)
+            img[:] = (60, 90, 60)
+            cv2.rectangle(img, (0, int(h * 0.65)), (w, h), (90, 90, 90), -1)
+            cv2.putText(img, time.strftime("%H:%M:%S"), (16, 32),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (230, 230, 230), 2)
+            ok, buf = cv2.imencode(".jpg", img)
+            return buf.tobytes() if ok else None
+
+        return await asyncio.to_thread(render)
+
     def routes(self):
         async def trigger(request: Request):
             cid = request.query_params.get("camera") or random.choice(list(self.cams))

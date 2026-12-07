@@ -45,6 +45,23 @@ class RulesConfig:
 
 
 @dataclass
+class LiveConfig:
+    enabled: bool = True
+    segment_seconds: float = 1.0            # HLS target segment length
+    playlist_files: int = 8                 # segments kept in the sliding window
+    idle_timeout: int = 45                  # stop the stream this long after last keepalive
+    max_seconds: int = 300                  # hard cap per live session (battery protection)
+    start_timeout: int = 15                 # give up if no playlist appears in this long
+    external_hls: str | None = None         # e.g. http://pi:1984/api/stream.m3u8?src={id} (go2rtc)
+
+
+@dataclass
+class AudioConfig:
+    talk_enabled: bool = False              # two-way audio ("Call"); EXPERIMENTAL
+    start_video: bool = False               # also open live video during a call (often breaks audio)
+
+
+@dataclass
 class NtfyConfig:
     url: str | None = None                  # e.g. http://127.0.0.1:2586
     topic: str = "arlo-monitor"
@@ -67,6 +84,8 @@ class Config:
     detection: DetectionConfig = field(default_factory=DetectionConfig)
     rules: RulesConfig = field(default_factory=RulesConfig)
     ntfy: NtfyConfig = field(default_factory=NtfyConfig)
+    live: LiveConfig = field(default_factory=LiveConfig)
+    audio: AudioConfig = field(default_factory=AudioConfig)
     cameras: dict[str, CameraConfig] = field(default_factory=dict)
 
     def camera(self, camera_id: str) -> CameraConfig:
@@ -103,6 +122,8 @@ def load_config(path: str | Path | None) -> Config:
         detection=_build(DetectionConfig, raw.get("detection")),
         rules=_build(RulesConfig, raw.get("rules")),
         ntfy=_build(NtfyConfig, raw.get("ntfy")),
+        live=_build(LiveConfig, raw.get("live")),
+        audio=_build(AudioConfig, raw.get("audio")),
         cameras={cid: _build(CameraConfig, c) for cid, c in (raw.get("cameras") or {}).items()},
     )
     return cfg

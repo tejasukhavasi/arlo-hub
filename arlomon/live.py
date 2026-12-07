@@ -1,0 +1,230 @@
+"""On-demand live view.
+
+Battery Arlo cameras do not stream continuously - that is by design and is why
+the UI shows a grid of cameras you *trigger*, rather than a wall of always-on
+feeds. When you tap "Live", the backend wakes the camera (UserStreamActive=1),
+pulls its RTSP stream, and repackages it as HLS that any phone/browser can play
+(Safari/iOS play HLS natively; other browsers use hls.js). A short idle timeout
+tears the stream down again so the camera can go back to sleep and save battery.
+
+HLS (not WebRTC) is used so there is nothing to install and it works through
+Tailscale with no NAT traversal. Latency is a few seconds. For near-real-time
+WebRTC, put go2rtc or MediaMTX in front and point `live.external_hls` at it;
+this module then just does wake/keepalive/sleep. See the README.
+
+Repackaging uses GStreamer because FFmpeg sends RTCP receiver reports too rarely
+and Arlo cameras tear the stream down after ~6s (same reason recorder.py prefers
+GStreamer).
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import shutil
+import time
+from pathlib import Path
+
+from .sources import CameraSource
+
+log = logging.getLogger(__name__)
+
+GST = shutil.which("gst-launch-1.0")
+PLAYLIST = "index.m3u8"
+
+
+def _rtsp_pipeline(url: str, out_dir: Path, seg: float, max_files: int) -> list[str]:
+    # Copy H.264 straight through into MPEG-TS/HLS - no transcode, low CPU.
+    return [
+        GST, "-q",
+        "rtspsrc", f"location={url}", "protocols=tcp", "latency=200",
+        "drop-on-latency=true", "!",
+        "rtph264depay", "!", "h264parse", "!", "mpegtsmux", "!",
+        "hlssink", f"location={out_dir}/seg%05d.ts",
+        f"playlist-location={out_dir}/{PLAYLIST}",
+        f"target-duration={int(max(1, seg))}",
+        f"max-files={max_files}", f"playlist-length={max_files}",
+    ]
+
+
+def _file_pipeline(url: str, out_dir: Path, seg: float, max_files: int) -> list[str]:
+    # Fallback for non-RTSP sources (e.g. the simulator): decode + re-encode.
+    return [
+        GST, "-q",
+        "uridecodebin", f"uri={url}", "!", "videoconvert", "!",
+        "x264enc", "tune=zerolatency", "speed-preset=ultrafast", "key-int-max=30", "!",
+        "h264parse", "!", "mpegtsmux", "!",
+        "hlssink", f"location={out_dir}/seg%05d.ts",
+        f"playlist-location={out_dir}/{PLAYLIST}",
+        f"target-duration={int(max(1, seg))}",
+        f"max-files={max_files}", f"playlist-length={max_files}",
+    ]
+
+
+class LiveStream:
+    def __init__(self, camera_id: str, out_dir: Path, proc: asyncio.subprocess.Process) -> None:
+        self.camera_id = camera_id
+        self.dir = out_dir
+        self.proc = proc
+        self.started = time.monotonic()
+        self.last_used = self.started
+
+    @property
+    def playlist(self) -> Path:
+        return self.dir / PLAYLIST
+
+    def alive(self) -> bool:
+        return self.proc.returncode is None
+
+
+class LiveManager:
+    """Starts/stops per-camera HLS repackaging and reaps idle streams."""
+
+    def __init__(self, source: CameraSource, root: Path, *, segment_seconds: float = 1.0,
+                 playlist_files: int = 8, idle_timeout: float = 45.0,
+                 max_seconds: float = 300.0, start_timeout: float = 15.0,
+                 external_hls: str | None = None) -> None:
+        self.source = source
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.segment_seconds = segment_seconds
+        self.playlist_files = playlist_files
+        self.idle_timeout = idle_timeout
+        self.max_seconds = max_seconds
+        self.start_timeout = start_timeout
+        # If set, "{id}" is replaced with the camera id to form an upstream HLS
+        # URL served by go2rtc/MediaMTX; we only do wake/keepalive/sleep then.
+        self.external_hls = external_hls
+        self.streams: dict[str, LiveStream] = {}
+        self._locks: dict[str, asyncio.Lock] = {}
+        self._reaper: asyncio.Task | None = None
+
+    @property
+    def available(self) -> bool:
+        return bool(GST) or bool(self.external_hls)
+
+    def start(self) -> None:
+        if self._reaper is None:
+            self._reaper = asyncio.create_task(self._reap_loop())
+
+    async def shutdown(self) -> None:
+        if self._reaper:
+            self._reaper.cancel()
+        for cid in list(self.streams):
+            await self._stop(cid)
+
+    def _lock(self, camera_id: str) -> asyncio.Lock:
+        return self._locks.setdefault(camera_id, asyncio.Lock())
+
+    async def ensure(self, camera_id: str) -> dict | None:
+        """Start the stream if needed, mark it used, return playback info."""
+        if self.external_hls:
+            await self.source.stream_url(camera_id)  # just wake the camera
+            st = self.streams.get(camera_id)
+            if st:
+                st.last_used = time.monotonic()
+            else:
+                self.streams[camera_id] = LiveStream(camera_id, self.root, _Dummy())
+            return {"hls": self.external_hls.replace("{id}", camera_id),
+                    "external": True, "expires_in": int(self.idle_timeout)}
+
+        if not GST:
+            log.error("live view needs gst-launch-1.0; not found on PATH")
+            return None
+
+        async with self._lock(camera_id):
+            st = self.streams.get(camera_id)
+            if st and st.alive():
+                st.last_used = time.monotonic()
+                return self._info(camera_id)
+            if st:
+                await self._stop(camera_id)
+            ok = await self._launch(camera_id)
+            return self._info(camera_id) if ok else None
+
+    def _info(self, camera_id: str) -> dict:
+        return {"hls": f"/live/{camera_id}/{PLAYLIST}", "external": False,
+                "expires_in": int(self.idle_timeout)}
+
+    async def _launch(self, camera_id: str) -> bool:
+        url = await self.source.stream_url(camera_id)
+        if not url:
+            return False
+        out_dir = self.root / camera_id
+        shutil.rmtree(out_dir, ignore_errors=True)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        if url.startswith("rtsp"):
+            args = _rtsp_pipeline(url, out_dir, self.segment_seconds, self.playlist_files)
+        else:
+            if "://" not in url:
+                url = Path(url).resolve().as_uri()
+            args = _file_pipeline(url, out_dir, self.segment_seconds, self.playlist_files)
+        log.info("live: starting HLS for %s", camera_id)
+        proc = await asyncio.create_subprocess_exec(
+            *args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+        st = LiveStream(camera_id, out_dir, proc)
+        self.streams[camera_id] = st
+        # Wait for the first playable playlist (a few segments) to appear.
+        deadline = time.monotonic() + self.start_timeout
+        while time.monotonic() < deadline:
+            if proc.returncode is not None:
+                err = (await proc.stderr.read())[-800:].decode(errors="replace")
+                log.error("live: pipeline for %s exited early (%s): %s",
+                          camera_id, proc.returncode, err.strip())
+                await self._stop(camera_id)
+                return False
+            if st.playlist.exists() and st.playlist.stat().st_size > 0 \
+                    and any(out_dir.glob("*.ts")):
+                log.info("live: %s ready", camera_id)
+                return True
+            await asyncio.sleep(0.3)
+        log.error("live: %s did not produce a playlist within %ss", camera_id, self.start_timeout)
+        await self._stop(camera_id)
+        return False
+
+    async def stop(self, camera_id: str) -> None:
+        async with self._lock(camera_id):
+            await self._stop(camera_id)
+
+    async def _stop(self, camera_id: str) -> None:
+        st = self.streams.pop(camera_id, None)
+        if st and st.alive():
+            try:
+                st.proc.terminate()
+                try:
+                    await asyncio.wait_for(st.proc.wait(), 5)
+                except asyncio.TimeoutError:
+                    st.proc.kill()
+                    await st.proc.wait()
+            except ProcessLookupError:
+                pass
+        if st:
+            shutil.rmtree(st.dir, ignore_errors=True)
+        try:
+            await self.source.end_stream(camera_id)
+        except Exception:
+            log.debug("end_stream(%s) failed", camera_id, exc_info=True)
+        log.info("live: stopped %s", camera_id)
+
+    async def _reap_loop(self) -> None:
+        while True:
+            await asyncio.sleep(5)
+            now = time.monotonic()
+            for cid, st in list(self.streams.items()):
+                idle = now - st.last_used
+                age = now - st.started
+                if (not st.alive()) or idle > self.idle_timeout or age > self.max_seconds:
+                    reason = ("exited" if not st.alive()
+                              else "idle" if idle > self.idle_timeout else "max-duration")
+                    log.info("live: reaping %s (%s)", cid, reason)
+                    await self.stop(cid)
+
+
+class _Dummy:
+    """Stands in for a subprocess when an external HLS server does the work."""
+    returncode = None
+
+    def terminate(self): ...
+    def kill(self): ...
+
+    async def wait(self):
+        return 0
