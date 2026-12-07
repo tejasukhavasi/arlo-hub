@@ -8,12 +8,24 @@ set -eu
 
 if ! command -v ntfy >/dev/null 2>&1; then
   echo "Installing ntfy..."
-  curl -fsSL https://archive.ntfy.sh/apt/key.gpg | gpg --dearmor -o /etc/apt/keyrings/ntfy.gpg 2>/dev/null \
-    || curl -fsSL https://archive.ntfy.sh/apt/key.gpg | apt-key add - 2>/dev/null || true
+  ARCH="$(dpkg --print-architecture)"    # arm64 on a Pi 5
   mkdir -p /etc/apt/keyrings
-  echo "deb [signed-by=/etc/apt/keyrings/ntfy.gpg] https://archive.ntfy.sh/apt stable main" \
-    > /etc/apt/sources.list.d/ntfy.list
-  apt update && apt install -y ntfy
+  # Repo moved to archive.ntfy.sh (Sep 2025); the keyring is pre-dearmored.
+  if curl -fL -o /etc/apt/keyrings/ntfy.gpg https://archive.ntfy.sh/apt/keyring.gpg; then
+    apt install -y apt-transport-https || true
+    echo "deb [arch=$ARCH signed-by=/etc/apt/keyrings/ntfy.gpg] https://archive.ntfy.sh/apt stable main" \
+      > /etc/apt/sources.list.d/ntfy.list
+    apt update && apt install -y ntfy
+  else
+    # Fallback: install the release .deb directly (no apt repo / key needed).
+    echo "apt key fetch failed; installing the .deb from GitHub releases..."
+    VER="2.38.3"
+    tmp="$(mktemp -d)"
+    curl -fL -o "$tmp/ntfy.deb" \
+      "https://github.com/binwiederhier/ntfy/releases/download/v${VER}/ntfy_${VER}_linux_${ARCH}.deb"
+    dpkg -i "$tmp/ntfy.deb" || apt -f install -y
+    rm -rf "$tmp"
+  fi
 fi
 
 # Minimal server config: listen on all interfaces so the phone can reach it over Tailscale.
