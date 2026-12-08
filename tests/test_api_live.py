@@ -60,6 +60,25 @@ def test_live_disabled_returns_503(tmp_path):
         assert c.get("/api/cameras").json()[0]["can_live"] is False
 
 
+def test_rename_camera_persists_and_overrides(tmp_path):
+    cfg, mon = make(tmp_path)
+    with TestClient(create_app(cfg, mon)) as c:
+        r = c.put("/api/cameras/front_door", json={"name": "Garage Side"})
+        assert r.status_code == 200 and r.json()["name"] == "Garage Side"
+        cams = {x["id"]: x for x in c.get("/api/cameras").json()}
+        assert cams["front_door"]["name"] == "Garage Side"
+        # clearing it falls back to the underlying name
+        c.put("/api/cameras/front_door", json={"name": ""})
+        cams = {x["id"]: x for x in c.get("/api/cameras").json()}
+        assert cams["front_door"]["name"] != "Garage Side"
+
+
+def test_rename_unknown_camera_404(tmp_path):
+    cfg, mon = make(tmp_path)
+    with TestClient(create_app(cfg, mon)) as c:
+        assert c.put("/api/cameras/nope", json={"name": "x"}).status_code == 404
+
+
 def test_live_file_rejects_traversal(tmp_path):
     cfg, mon = make(tmp_path)
     with TestClient(create_app(cfg, mon)) as c:

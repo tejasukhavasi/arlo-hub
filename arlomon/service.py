@@ -94,6 +94,9 @@ class Monitor:
         cfg_name = self.cfg.camera(cam.id).name
         if cfg_name:
             cam.name = cfg_name
+        override = self.store.camera_name_override(cam.id)   # app rename wins
+        if override:
+            cam.name = override
         prev = self.store.get_camera(cam.id)
         self.store.upsert_camera(cam)
         if prev and not prev.online and cam.online:

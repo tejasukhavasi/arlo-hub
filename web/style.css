@@ -45,7 +45,10 @@ main { max-width: 820px; margin: 0 auto; padding: 16px; }
 .cam .img .play { position: absolute; inset: 0; margin: auto; width: 46px; height: 46px; display: grid; place-items: center; border-radius: 50%; background: color-mix(in srgb, #000 45%, transparent); color: #fff; font-size: 16px; padding-left: 3px; transition: transform .1s, background .1s; }
 .cam .img:hover .play, .cam .img:active .play { transform: scale(1.08); background: color-mix(in srgb, var(--accent) 80%, #000); color: #04130d; }
 .cam .meta { display: flex; justify-content: space-between; align-items: center; padding: 10px 12px 6px; gap: 8px; }
-.cam .name { font-weight: 600; font-size: 14px; background: none; border: 0; padding: 0; text-align: left; }
+.namewrap { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.cam .name { font-weight: 600; font-size: 14px; background: none; border: 0; padding: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cam .rename { background: none; border: 0; color: var(--muted); font-size: 13px; padding: 2px 4px; line-height: 1; opacity: .7; }
+.cam .rename:hover { opacity: 1; color: var(--text); }
 .cam .stats { display: flex; gap: 10px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .cam .actions { display: flex; gap: 6px; padding: 0 10px 10px; }
 .cam .actions button { flex: 1; background: var(--panel-2); border: 1px solid var(--line); border-radius: 9px; padding: 7px 0; font-size: 13px; font-weight: 550; color: var(--text); }

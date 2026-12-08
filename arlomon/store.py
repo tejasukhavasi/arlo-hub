@@ -86,10 +86,29 @@ class Store:
 
     def get_camera(self, camera_id: str) -> Camera | None:
         rows = self._exec("SELECT * FROM cameras WHERE id=?", (camera_id,))
-        return self._camera(rows[0]) if rows else None
+        return self._apply_name(self._camera(rows[0])) if rows else None
 
     def list_cameras(self) -> list[Camera]:
-        return [self._camera(r) for r in self._exec("SELECT * FROM cameras ORDER BY name")]
+        cams = [self._apply_name(self._camera(r))
+                for r in self._exec("SELECT * FROM cameras ORDER BY name")]
+        return sorted(cams, key=lambda c: c.name.lower())
+
+    def _apply_name(self, cam: Camera) -> Camera:
+        """Overlay a user-set display name (from the app) if one exists."""
+        override = self.get_setting(f"name:{cam.id}")
+        if override:
+            cam.name = override
+        return cam
+
+    def camera_name_override(self, camera_id: str) -> str | None:
+        return self.get_setting(f"name:{camera_id}")
+
+    def set_camera_name(self, camera_id: str, name: str | None) -> None:
+        key = f"name:{camera_id}"
+        if name and name.strip():
+            self.set_setting(key, name.strip())
+        else:
+            self._exec("DELETE FROM settings WHERE key=?", (key,))
 
     @staticmethod
     def _camera(r: sqlite3.Row) -> Camera:

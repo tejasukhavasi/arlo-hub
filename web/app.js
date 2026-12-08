@@ -40,7 +40,10 @@ function renderCameras() {
         <span class="play">▶</span>
       </button>
       <div class="meta">
-        <button class="name" data-filter="cam:${esc(c.id)}">${esc(c.name)}</button>
+        <span class="namewrap">
+          <button class="name" data-filter="cam:${esc(c.id)}">${esc(c.name)}</button>
+          <button class="rename" data-rename="${esc(c.id)}" title="Rename camera" aria-label="Rename camera">✎</button>
+        </span>
         <span class="stats">${bat}${sig}</span>
       </div>
       <div class="actions">
@@ -66,6 +69,17 @@ function renderCameras() {
     if (url) applySnapshot(b.dataset.snap, url);
   }));
   el.querySelectorAll(".name").forEach((b) => b.addEventListener("click", () => setFilter(`cam:${b.dataset.filter.slice(4)}`)));
+  el.querySelectorAll("[data-rename]").forEach((b) => b.addEventListener("click", async () => {
+    const id = b.dataset.rename, c = state.cameras.get(id);
+    const name = prompt("Name this camera (e.g. Front Door):", c?.name || "");
+    if (name === null) return;
+    try {
+      const r = await api(`/api/cameras/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify({ name }) });
+      if (c) c.name = r.name;
+      renderCameras();
+      toast("Camera renamed");
+    } catch (e) { if (e.message !== "unauthorized") toast("Rename failed", "warning"); }
+  }));
 
   const f = $("#filters");
   f.querySelectorAll("[data-filter^='cam:']").forEach((x) => x.remove());
