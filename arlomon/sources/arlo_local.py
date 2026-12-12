@@ -255,15 +255,35 @@ class ArloLocalSource(CameraSource):
         return f"rtp://{ip}:{self.rtp_audio_port}" if ip else None
 
     # ---- webhooks from the emulated base station ---------------------
+    @staticmethod
+    def _parse_webhook(raw: bytes, request: Request) -> dict:
+        """Accept whatever the base station sends: JSON body, urlencoded form,
+        or query string. Different arlo-cam-api forks use different encodings."""
+        from urllib.parse import parse_qsl
+        payload: dict = {}
+        if raw:
+            txt = raw.decode("utf-8", "replace").strip()
+            try:
+                data = json.loads(txt)
+                if isinstance(data, dict):
+                    payload = data
+            except Exception:
+                payload = dict(parse_qsl(txt))
+        if not _first(payload, SERIAL_KEYS):
+            qp = dict(request.query_params)
+            if _first(qp, SERIAL_KEYS):
+                payload = qp
+        return payload
+
     def routes(self):
         async def handle(request: Request, kind: str):
-            try:
-                payload = await request.json()
-            except Exception:
-                payload = dict(request.query_params)
+            raw = await request.body()
+            payload = self._parse_webhook(raw, request)
             log.debug("webhook %s: %s", kind, payload)
-            cam = self._camera_from(payload if isinstance(payload, dict) else {})
+            cam = self._camera_from(payload)
             if not cam:
+                log.warning("webhook %s: no serial. content-type=%r raw=%r", kind,
+                            request.headers.get("content-type"), raw[:400])
                 return JSONResponse({"ok": False, "error": "no serial in payload"}, 400)
             await self.update_camera(cam)
             ev_kind = {"motion": EventKind.MOTION, "button": EventKind.BUTTON,

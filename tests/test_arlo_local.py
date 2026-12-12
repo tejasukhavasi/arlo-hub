@@ -161,3 +161,22 @@ def test_webhook_without_serial_is_rejected(monkeypatch):
     src, _, emitted, _ = make_source(monkeypatch, {})
     cam = src._camera_from({"friendly_name": "no serial here"})
     assert cam is None
+
+
+class _FakeReq:
+    def __init__(self, qs=None):
+        self.query_params = qs or {}
+
+
+def test_parse_webhook_accepts_json_form_and_query():
+    # JSON body (one fork)
+    p = ArloLocalSource._parse_webhook(json.dumps({"serial_number": "S1"}).encode(), _FakeReq())
+    assert p["serial_number"] == "S1"
+    # urlencoded form body (another fork) -- this is the case that was 400ing
+    p = ArloLocalSource._parse_webhook(b"serial_number=S2&friendly_name=Door&zone=yard", _FakeReq())
+    assert p["serial_number"] == "S2" and p["friendly_name"] == "Door"
+    # empty body but serial in the query string
+    p = ArloLocalSource._parse_webhook(b"", _FakeReq({"serial_number": "S3"}))
+    assert p["serial_number"] == "S3"
+    # genuinely empty -> empty dict (still rejected upstream)
+    assert ArloLocalSource._parse_webhook(b"", _FakeReq()) == {}
