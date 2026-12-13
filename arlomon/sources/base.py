@@ -38,6 +38,11 @@ class CameraSource(abc.ABC):
         """Let a battery camera go back to sleep after streaming."""
         return None
 
+    async def wake(self, camera_id: str) -> None:
+        """Nudge a battery camera to keep streaming (called periodically while
+        recording). Default is a no-op for sources that stream continuously."""
+        return None
+
     # ---- optional capabilities (overridden where supported) ----------
     async def camera_ip(self, camera_id: str) -> str | None:
         """The camera's current IP, if known (used for the audio backchannel)."""

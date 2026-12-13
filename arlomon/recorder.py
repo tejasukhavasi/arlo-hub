@@ -23,7 +23,39 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
+FFPROBE = shutil.which("ffprobe") or "ffprobe"
 GST = shutil.which("gst-launch-1.0")
+
+PREROLL_SECONDS = 1.0          # let the camera's RTSP come up before connecting
+RETRY_WAIT_SECONDS = 1.5       # wait before a second attempt if the first was short
+KEEPALIVE_SECONDS = 5.0        # re-poke the camera so it keeps streaming mid-clip
+MIN_BYTES = 2048
+
+
+async def _keepalive_loop(cb, interval: float = KEEPALIVE_SECONDS) -> None:
+    """Call `cb` every `interval`s to keep a battery camera streaming."""
+    try:
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                await cb()
+            except Exception:
+                log.debug("keepalive poke failed", exc_info=True)
+    except asyncio.CancelledError:
+        pass
+
+
+async def _duration(path: Path) -> float:
+    """Length of a recorded clip in seconds (0 if unknown)."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            FFPROBE, "-v", "error", "-show_entries", "format=duration",
+            "-of", "csv=p=0", str(path),
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        out, _ = await asyncio.wait_for(proc.communicate(), 10)
+        return float(out.decode().strip() or 0)
+    except Exception:
+        return 0.0
 
 
 async def _run(args: list[str], timeout: float) -> tuple[int, str]:
@@ -70,19 +102,55 @@ async def _record_ffmpeg(source: str, out: Path, seconds: int) -> tuple[int, str
     return await _run(args, seconds + 30)
 
 
-async def record_clip(source: str, out: Path, seconds: int) -> Path | None:
-    is_rtsp = source.startswith("rtsp")
-    if is_rtsp and GST:
+async def _record_once(source: str, out: Path, seconds: int) -> tuple[bool, str]:
+    """One capture attempt: GStreamer for RTSP, FFmpeg otherwise / as fallback."""
+    if source.startswith("rtsp") and GST:
         code, err = await _record_gst(source, out, seconds)
-        if code == 0 and out.exists() and out.stat().st_size > 0:
-            return out
+        if code == 0 and out.exists() and out.stat().st_size > MIN_BYTES:
+            return True, ""
         log.warning("GStreamer capture from %s failed (%s): %s; trying ffmpeg",
                     source, code, err.strip())
     code, err = await _record_ffmpeg(source, out, seconds)
-    if code != 0 or not out.exists() or out.stat().st_size == 0:
-        log.error("recording from %s failed (%s): %s", source, code, err.strip())
-        return None
-    return out
+    ok = code == 0 and out.exists() and out.stat().st_size > MIN_BYTES
+    return ok, err
+
+
+async def record_clip(source: str, out: Path, seconds: int, keepalive=None) -> Path | None:
+    # Local files (the simulator): single shot, nothing to wait for.
+    if not source.startswith("rtsp"):
+        ok, err = await _record_once(source, out, seconds)
+        if not ok:
+            log.error("recording from %s failed: %s", source, err.strip())
+            return None
+        return out
+
+    # RTSP (real cameras): the camera needs a moment to start serving after the
+    # wake, and the first connection can grab only a short burst. Keep re-poking
+    # it during the capture, and retry once if the clip is far shorter than asked.
+    await asyncio.sleep(PREROLL_SECONDS)
+    want = max(3.0, seconds * 0.6)
+    best: Path | None = None
+    for attempt in (1, 2):
+        ka = asyncio.create_task(_keepalive_loop(keepalive)) if keepalive else None
+        try:
+            ok, err = await _record_once(source, out, seconds)
+        finally:
+            if ka:
+                ka.cancel()
+                await asyncio.gather(ka, return_exceptions=True)
+        dur = await _duration(out) if ok else 0.0
+        if ok:
+            best = out
+            if dur >= want:
+                log.info("recorded %.1fs clip from %s (target %ss)", dur, source, seconds)
+                return out
+            log.warning("clip from %s only %.1fs of %ss (attempt %d/2)",
+                        source, dur, seconds, attempt)
+        else:
+            log.error("recording from %s failed (attempt %d/2): %s", source, attempt, err.strip())
+        if attempt == 1:
+            await asyncio.sleep(RETRY_WAIT_SECONDS)   # let the camera fully wake
+    return best
 
 
 async def extract_thumbnail(clip: Path, out: Path, at: float = 1.0) -> Path | None:

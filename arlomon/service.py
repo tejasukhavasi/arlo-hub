@@ -128,8 +128,10 @@ class Monitor:
             url = await self.source.stream_url(ev.camera_id)
             if url:
                 try:
-                    clip = await record_clip(url, self.store.media_path_for(
-                        ev.camera_id, ev.id, ev.ts, ".mp4"), self.cfg.clip_seconds)
+                    clip = await record_clip(
+                        url, self.store.media_path_for(ev.camera_id, ev.id, ev.ts, ".mp4"),
+                        self.cfg.clip_seconds,
+                        keepalive=lambda: self.source.wake(ev.camera_id))
                 finally:
                     await self.source.end_stream(ev.camera_id)
             if clip:

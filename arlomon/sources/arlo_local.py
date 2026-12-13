@@ -213,6 +213,11 @@ class ArloLocalSource(CameraSource):
         await self._call("register_set", body=dict(self.stream_stop), quiet=True,
                          serial=camera_id)
 
+    async def wake(self, camera_id: str) -> None:
+        # Re-assert UserStreamActive so the camera keeps streaming during a clip.
+        await self._call("register_set", body=dict(self.stream_start), quiet=True,
+                         serial=camera_id)
+
     async def snapshot(self, camera_id: str) -> bytes | None:
         """Ask the camera for a still and return the JPEG bytes."""
         dest = f"{self.camera_api}/snapshot/{camera_id}/"
