@@ -78,6 +78,7 @@ def create_app(cfg: Config, monitor: Monitor | None = None) -> Starlette:
             d["thumb_url"] = f"/media/{t}" if t else None
             snap = store.snapshot_rel(c.id)
             d["snapshot_url"] = f"/media/{snap}" if snap else None
+            d["enabled"] = not store.camera_disabled(c.id)
             caps = (c.extra or {}).get("capabilities") or []
             d["can_talk"] = mon.cfg.audio.talk_enabled and (
                 not caps or "Speaker" in caps)
@@ -85,7 +86,7 @@ def create_app(cfg: Config, monitor: Monitor | None = None) -> Starlette:
             out.append(d)
         return JSONResponse(out)
 
-    async def rename_camera(request: Request):
+    async def update_camera(request: Request):
         cid = request.path_params["id"]
         if not store.get_camera(cid):
             return JSONResponse({"error": "unknown camera"}, 404)
@@ -93,11 +94,15 @@ def create_app(cfg: Config, monitor: Monitor | None = None) -> Starlette:
             body = await request.json()
         except Exception:
             body = {}
-        store.set_camera_name(cid, body.get("name"))
+        if "name" in body:
+            store.set_camera_name(cid, body.get("name"))
+        if "enabled" in body:
+            store.set_camera_disabled(cid, not bool(body.get("enabled")))
         cam = store.get_camera(cid)
         d = cam.to_dict(); d.pop("stream_url", None)
+        d["enabled"] = not store.camera_disabled(cid)
         mon.bus.publish("live", {"type": "camera", "camera": d})
-        return JSONResponse({"ok": True, "name": cam.name})
+        return JSONResponse({"ok": True, "name": cam.name, "enabled": d["enabled"]})
 
     async def live_start(request: Request):
         cid = request.path_params["id"]
@@ -199,7 +204,7 @@ def create_app(cfg: Config, monitor: Monitor | None = None) -> Starlette:
         Route("/api/health", health),
         Route("/api/login", login, methods=["POST"]),
         Route("/api/cameras", cameras),
-        Route("/api/cameras/{id}", rename_camera, methods=["PUT"]),
+        Route("/api/cameras/{id}", update_camera, methods=["PUT"]),
         Route("/api/cameras/{id}/live", live_start, methods=["POST"]),
         Route("/api/cameras/{id}/live", live_stop, methods=["DELETE"]),
         Route("/api/cameras/{id}/snapshot", snapshot, methods=["POST"]),

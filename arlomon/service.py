@@ -111,6 +111,9 @@ class Monitor:
         t.add_done_callback(self._inflight.discard)
 
     async def _process(self, ev: CameraEvent) -> None:
+        if ev.kind in RECORD_KINDS and self.store.camera_disabled(ev.camera_id):
+            log.info("camera %s is disabled; ignoring %s", ev.camera_id, ev.kind.value)
+            return
         lock = self._busy.setdefault(ev.camera_id, asyncio.Lock())
         if ev.kind in RECORD_KINDS and lock.locked():
             log.info("%s already recording; folding event %s into it", ev.camera_id, ev.id)

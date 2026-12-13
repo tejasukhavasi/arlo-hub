@@ -2,8 +2,9 @@
 server:
   host: 0.0.0.0
   port: 8080
-  # Change to the Tailscale name once that's set up, e.g. http://arlo-hub:8080
-  public_url: http://arlo-hub.local:8080
+  # Used to build the link in push notifications. Set to the Tailscale name so
+  # the link opens from anywhere (not just on home Wi-Fi, where .local works).
+  public_url: http://arlo-hub-anthony-pl:8080
   auth_token: null            # add a token when exposing beyond the LAN/Tailscale
 
 storage:

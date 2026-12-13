@@ -79,6 +79,33 @@ def test_rename_unknown_camera_404(tmp_path):
         assert c.put("/api/cameras/nope", json={"name": "x"}).status_code == 404
 
 
+def _cams(c):
+    return {x["id"]: x for x in c.get("/api/cameras").json()}
+
+
+def test_disable_and_enable_camera(tmp_path):
+    cfg, mon = make(tmp_path)
+    with TestClient(create_app(cfg, mon)) as c:
+        assert _cams(c)["front_door"]["enabled"] is True
+        r = c.put("/api/cameras/front_door", json={"enabled": False})
+        assert r.status_code == 200 and r.json()["enabled"] is False
+        assert mon.store.camera_disabled("front_door") is True
+        assert _cams(c)["front_door"]["enabled"] is False
+        c.put("/api/cameras/front_door", json={"enabled": True})
+        assert mon.store.camera_disabled("front_door") is False
+
+
+def test_disabled_camera_drops_events(tmp_path):
+    import asyncio
+    from arlomon.models import CameraEvent, EventKind
+    cfg, mon = make(tmp_path)
+    with TestClient(create_app(cfg, mon)):
+        mon.store.set_camera_disabled("front_door", True)
+        before = len(mon.store.list_events(limit=100))
+        asyncio.run(mon._process(CameraEvent("front_door", EventKind.MOTION)))
+        assert len(mon.store.list_events(limit=100)) == before  # nothing recorded
+
+
 def test_live_file_rejects_traversal(tmp_path):
     cfg, mon = make(tmp_path)
     with TestClient(create_app(cfg, mon)) as c:

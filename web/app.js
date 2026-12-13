@@ -32,12 +32,14 @@ function renderCameras() {
   const el = $("#cams");
   el.innerHTML = [...state.cameras.values()].map((c) => {
     const low = c.battery != null && c.battery <= 20;
+    const paused = c.enabled === false;
     const img = tileImage(c);
     const sig = c.signal != null ? `<span class="sig">${"▮".repeat(c.signal)}${"▯".repeat(Math.max(0, 4 - c.signal))}</span>` : "";
     const bat = c.battery != null ? `<span class="${low ? "low" : ""}">${c.battery}%</span>` : "";
-    return `<article class="cam ${c.online ? "" : "offline"}">
+    return `<article class="cam ${c.online ? "" : "offline"} ${paused ? "paused" : ""}">
       <button class="img" data-live="${esc(c.id)}" style="background-image:${img ? `url('${esc(img)}')` : "none"}" aria-label="Live view of ${esc(c.name)}">
         <span class="play">▶</span>
+        ${paused ? '<span class="badge">Paused</span>' : ""}
       </button>
       <div class="meta">
         <span class="namewrap">
@@ -50,6 +52,7 @@ function renderCameras() {
         <button data-live="${esc(c.id)}">Live</button>
         ${c.can_talk ? `<button data-call="${esc(c.id)}">Call</button>` : ""}
         <button class="icon" data-snap="${esc(c.id)}" title="Refresh snapshot" aria-label="Refresh snapshot">⟳</button>
+        <button class="icon" data-toggle="${esc(c.id)}" title="${paused ? "Resume alerts" : "Pause (e.g. while charging)"}" aria-label="${paused ? "Resume camera" : "Pause camera"}">${paused ? "▶" : "⏸"}</button>
       </div>
     </article>`;
   }).join("");
@@ -67,6 +70,16 @@ function renderCameras() {
     const url = await snapNow(b.dataset.snap);
     b.classList.remove("spin");
     if (url) applySnapshot(b.dataset.snap, url);
+  }));
+  el.querySelectorAll("[data-toggle]").forEach((b) => b.addEventListener("click", async () => {
+    const id = b.dataset.toggle, c = state.cameras.get(id);
+    const enable = c?.enabled === false;   // currently paused -> resume
+    try {
+      const r = await api(`/api/cameras/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify({ enabled: enable }) });
+      if (c) c.enabled = r.enabled;
+      renderCameras();
+      toast(r.enabled ? "Camera resumed" : "Camera paused — no alerts");
+    } catch (e) { if (e.message !== "unauthorized") toast("Couldn't change camera", "warning"); }
   }));
   el.querySelectorAll(".name").forEach((b) => b.addEventListener("click", () => setFilter(`cam:${b.dataset.filter.slice(4)}`)));
   el.querySelectorAll("[data-rename]").forEach((b) => b.addEventListener("click", async () => {

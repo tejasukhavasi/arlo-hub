@@ -110,6 +110,17 @@ class Store:
         else:
             self._exec("DELETE FROM settings WHERE key=?", (key,))
 
+    # ---- per-camera enable/disable (e.g. while charging) --------------
+    def camera_disabled(self, camera_id: str) -> bool:
+        return self.get_setting(f"disabled:{camera_id}") == "1"
+
+    def set_camera_disabled(self, camera_id: str, disabled: bool) -> None:
+        key = f"disabled:{camera_id}"
+        if disabled:
+            self.set_setting(key, "1")
+        else:
+            self._exec("DELETE FROM settings WHERE key=?", (key,))
+
     @staticmethod
     def _camera(r: sqlite3.Row) -> Camera:
         return Camera(r["id"], r["name"], r["model"] or "", r["battery"], r["signal"],
