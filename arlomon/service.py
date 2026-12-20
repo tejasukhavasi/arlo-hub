@@ -12,7 +12,7 @@ from .detection import Analyzer
 from .live import LiveManager
 from .models import Camera, CameraEvent, EventKind, Mode, Severity, Signal
 from .notify import Notifier, make_notifiers
-from .recorder import extract_thumbnail, record_clip
+from .recorder import extract_thumbnail, grab_frame, record_clip
 from .rules import RuleEngine
 from .sources import CameraSource, make_source
 from .store import Store
@@ -74,6 +74,15 @@ class Monitor:
     async def snapshot(self, camera_id: str) -> str | None:
         """Ask the camera for a still, store it as the tile image, return its URL."""
         data = await self.source.snapshot(camera_id)
+        if not data:
+            # The camera's upload-snapshot is unreliable on battery cams; fall back
+            # to grabbing a frame from the RTSP stream (the live-view path).
+            url = await self.source.stream_url(camera_id)
+            if url and url.startswith("rtsp"):
+                try:
+                    data = await grab_frame(url)
+                finally:
+                    await self.source.end_stream(camera_id)
         if not data:
             return None
         rel = self.store.save_snapshot(camera_id, data)

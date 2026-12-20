@@ -102,6 +102,31 @@ async def _record_ffmpeg(source: str, out: Path, seconds: int) -> tuple[int, str
     return await _run(args, seconds + 30)
 
 
+async def grab_frame(rtsp_url: str, wait: float = PREROLL_SECONDS, attempts: int = 2) -> bytes | None:
+    """Pull a single JPEG frame from an RTSP stream (for on-demand snapshots).
+
+    FFmpeg's RTCP issue doesn't matter here - it connects, grabs one frame and
+    exits immediately. Pre-roll + retry handle the camera being slow to wake.
+    """
+    await asyncio.sleep(wait)
+    for attempt in range(1, attempts + 1):
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                FFMPEG, "-nostdin", "-rtsp_transport", "tcp", "-i", rtsp_url,
+                "-frames:v", "1", "-q:v", "3", "-f", "image2", "-c:v", "mjpeg", "pipe:1",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            data, err = await asyncio.wait_for(proc.communicate(), 12)
+            if proc.returncode == 0 and data and len(data) > MIN_BYTES:
+                return data
+            log.warning("grab_frame from %s failed (attempt %d/%d): %s", rtsp_url, attempt,
+                        attempts, err[-200:].decode(errors="replace").strip())
+        except (asyncio.TimeoutError, Exception) as e:
+            log.warning("grab_frame from %s errored (attempt %d/%d): %s", rtsp_url, attempt, attempts, e)
+        if attempt < attempts:
+            await asyncio.sleep(1.0)
+    return None
+
+
 async def _record_once(source: str, out: Path, seconds: int) -> tuple[bool, str]:
     """One capture attempt: GStreamer for RTSP, FFmpeg otherwise / as fallback."""
     if source.startswith("rtsp") and GST:
