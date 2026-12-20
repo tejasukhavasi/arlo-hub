@@ -231,6 +231,39 @@ function connectLive() {
   };
 }
 
+// ---------- diagnostics ----------
+let diagLevel = "WARNING", diagTimer = null;
+const diagFmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+async function loadDiag() {
+  try {
+    const rows = await api(`/api/logs?level=${diagLevel}&limit=200`);
+    const el = $("#diag-list");
+    if (!rows.length) { el.innerHTML = `<li class="diag-empty">Nothing logged yet.</li>`; return; }
+    el.innerHTML = rows.slice().reverse().map((r) => `
+      <li class="diag-row ${esc(r.level.toLowerCase())}">
+        <div class="meta2"><span class="lvl">${esc(r.level)}</span>
+          <time>${esc(diagFmt.format(new Date(r.ts * 1000)))}</time>
+          <span class="src">${esc(r.name.replace(/^arlomon\.?/, ""))}</span></div>
+        <div class="msg">${esc(r.msg)}</div>
+      </li>`).join("");
+  } catch (e) { if (e.message !== "unauthorized") toast("Can't load logs", "warning"); }
+}
+function openDiag() {
+  if (!$("#diag").open) $("#diag").showModal();
+  loadDiag();
+  clearInterval(diagTimer); diagTimer = setInterval(loadDiag, 4000);
+}
+function closeDiag() { clearInterval(diagTimer); diagTimer = null; if ($("#diag").open) $("#diag").close(); }
+$("#diag-btn").addEventListener("click", openDiag);
+$("#diag-close").addEventListener("click", closeDiag);
+$("#diag").addEventListener("close", closeDiag);
+$("#diag-refresh").addEventListener("click", loadDiag);
+document.querySelectorAll("#diag .seg button").forEach((b) => b.addEventListener("click", () => {
+  diagLevel = b.dataset.level;
+  document.querySelectorAll("#diag .seg button").forEach((x) => x.classList.toggle("on", x === b));
+  loadDiag();
+}));
+
 // ---------- boot ----------
 async function boot() {
   try {

@@ -25,6 +25,9 @@ source:
 
 mode: away
 
+rules:
+  battery_low_percent: 10     # push a warning when a camera drops to 10% or below
+
 # On-demand live view (needs GStreamer: sudo apt install gstreamer1.0-tools
 # gstreamer1.0-plugins-good gstreamer1.0-plugins-bad).
 live:

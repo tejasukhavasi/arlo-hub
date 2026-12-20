@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
+import subprocess
 import time
 from pathlib import Path
 
@@ -29,20 +30,42 @@ from .sources import CameraSource
 log = logging.getLogger(__name__)
 
 GST = shutil.which("gst-launch-1.0")
+GST_INSPECT = shutil.which("gst-inspect-1.0")
 PLAYLIST = "index.m3u8"
 
 
+def _have_element(name: str) -> bool:
+    if not GST_INSPECT:
+        return False
+    try:
+        return subprocess.run([GST_INSPECT, name], capture_output=True, timeout=10).returncode == 0
+    except Exception:
+        return False
+
+
+# hlssink2 splits segments on keyframe boundaries, so every segment starts with a
+# keyframe and the player never paints black waiting for one. Fall back to the
+# plain mpegtsmux+hlssink (time-based splits) only if hlssink2 isn't installed.
+HLSSINK2 = _have_element("hlssink2")
+
+
+def _hls_sink(out_dir: Path, seg: float, max_files: int) -> list[str]:
+    common = [f"location={out_dir}/seg%05d.ts", f"playlist-location={out_dir}/{PLAYLIST}",
+              f"target-duration={int(max(1, seg))}", f"max-files={max_files}",
+              f"playlist-length={max_files}"]
+    if HLSSINK2:
+        return ["hlssink2", *common]                      # muxes internally, keyframe-aligned
+    return ["mpegtsmux", "!", "hlssink", *common]
+
+
 def _rtsp_pipeline(url: str, out_dir: Path, seg: float, max_files: int) -> list[str]:
-    # Copy H.264 straight through into MPEG-TS/HLS - no transcode, low CPU.
+    # Copy H.264 straight through into HLS - no transcode, low CPU.
     return [
         GST, "-q",
         "rtspsrc", f"location={url}", "protocols=tcp", "latency=200",
         "drop-on-latency=true", "!",
-        "rtph264depay", "!", "h264parse", "!", "mpegtsmux", "!",
-        "hlssink", f"location={out_dir}/seg%05d.ts",
-        f"playlist-location={out_dir}/{PLAYLIST}",
-        f"target-duration={int(max(1, seg))}",
-        f"max-files={max_files}", f"playlist-length={max_files}",
+        "rtph264depay", "!", "h264parse", "!",
+        *_hls_sink(out_dir, seg, max_files),
     ]
 
 
@@ -52,11 +75,8 @@ def _file_pipeline(url: str, out_dir: Path, seg: float, max_files: int) -> list[
         GST, "-q",
         "uridecodebin", f"uri={url}", "!", "videoconvert", "!",
         "x264enc", "tune=zerolatency", "speed-preset=ultrafast", "key-int-max=30", "!",
-        "h264parse", "!", "mpegtsmux", "!",
-        "hlssink", f"location={out_dir}/seg%05d.ts",
-        f"playlist-location={out_dir}/{PLAYLIST}",
-        f"target-duration={int(max(1, seg))}",
-        f"max-files={max_files}", f"playlist-length={max_files}",
+        "h264parse", "!",
+        *_hls_sink(out_dir, seg, max_files),
     ]
 
 

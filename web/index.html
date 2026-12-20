@@ -23,6 +23,7 @@
       <button data-mode="home" role="radio">Home</button>
       <button data-mode="disarmed" role="radio">Off</button>
     </div>
+    <button id="diag-btn" class="iconbtn" title="Diagnostics / logs" aria-label="Diagnostics">◍</button>
   </header>
 
   <main>
@@ -88,6 +89,24 @@
         <button id="c-hang" class="danger">Hang up</button>
       </div>
     </div>
+  </dialog>
+
+  <dialog id="diag" class="sheet">
+    <div class="sheet-head">
+      <div>
+        <h2>Diagnostics</h2>
+        <p class="muted">Recent activity and failures. Full log on the Pi: <code>~/arlo-data/arlomon.log</code></p>
+      </div>
+      <button class="close" id="diag-close" aria-label="Close">&times;</button>
+    </div>
+    <div class="diag-bar">
+      <div class="seg" role="radiogroup" aria-label="Log level">
+        <button data-level="WARNING" class="on">Issues</button>
+        <button data-level="INFO">All</button>
+      </div>
+      <button id="diag-refresh" class="ghost">Refresh</button>
+    </div>
+    <ul id="diag-list" class="diag-list"></ul>
   </dialog>
 
   <dialog id="login" class="sheet small">

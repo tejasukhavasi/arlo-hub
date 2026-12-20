@@ -8,6 +8,7 @@ import uvicorn
 
 from .api import create_app
 from .config import load_config
+from .logs import setup_logging
 
 
 def main() -> None:
@@ -15,11 +16,13 @@ def main() -> None:
     ap.add_argument("--config", "-c", default="config.yaml")
     ap.add_argument("--log-level", default="info")
     args = ap.parse_args()
-    logging.basicConfig(level=args.log_level.upper(),
-                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = load_config(args.config)
+    logfile = setup_logging(cfg.data_dir, args.log_level)
+    if logfile:
+        logging.getLogger(__name__).info("logging to %s", logfile)
     app = create_app(cfg)
-    uvicorn.run(app, host=cfg.host, port=cfg.port, log_level=args.log_level)
+    # log_config=None: let our root handlers (file + ring buffer) capture uvicorn too.
+    uvicorn.run(app, host=cfg.host, port=cfg.port, log_level=args.log_level, log_config=None)
 
 
 if __name__ == "__main__":

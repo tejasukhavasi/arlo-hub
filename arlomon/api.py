@@ -16,6 +16,7 @@ from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 
 from .config import Config
+from .logs import RING
 from .models import Mode
 from .service import Monitor
 from .talk import talk_endpoint
@@ -132,6 +133,14 @@ def create_app(cfg: Config, monitor: Monitor | None = None) -> Starlette:
         media = HLS_TYPES.get(path.suffix, "application/octet-stream")
         return FileResponse(path, media_type=media, headers={"Cache-Control": "no-cache"})
 
+    async def logs(request: Request):
+        level = request.query_params.get("level", "INFO")
+        try:
+            limit = min(500, max(1, int(request.query_params.get("limit", 200))))
+        except (TypeError, ValueError):
+            limit = 200
+        return JSONResponse(RING.records(level, limit))
+
     async def snapshot(request: Request):
         cid = request.path_params["id"]
         if not store.get_camera(cid):
@@ -214,6 +223,7 @@ def create_app(cfg: Config, monitor: Monitor | None = None) -> Starlette:
         Route("/api/events/{id}", event),
         Route("/api/signals", signals),
         Route("/api/mode", mode, methods=["GET", "PUT"]),
+        Route("/api/logs", logs),
         Route("/api/live", live),
         Route("/live/{id}/{file}", live_file),
         Mount("/hooks", routes=mon.source.routes()),

@@ -173,6 +173,10 @@ class Monitor:
             await asyncio.sleep(60)
             try:
                 await self.check_offline()
+                # Continuous battery monitoring: alert on low battery even if a
+                # camera hasn't sent an update recently (dedup is in the rules).
+                for s in self.rules.check_health(self.store.list_cameras()):
+                    await self._emit_signal(s)
             except Exception:
                 log.exception("health check failed")
 
