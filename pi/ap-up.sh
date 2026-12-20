@@ -10,6 +10,9 @@ sudo ip addr flush dev wlan0
 sudo ip addr add 172.14.0.1/24 dev wlan0
 sudo ip link set wlan0 up
 
+# Idempotent: clear any existing AP units so this can be re-run / started by systemd
+# whether or not the AP is already up.
+sudo systemctl stop arlo-hostapd arlo-dnsmasq 2>/dev/null || true
 sudo systemctl reset-failed arlo-hostapd arlo-dnsmasq 2>/dev/null || true
 sudo systemd-run --unit=arlo-dnsmasq --collect dnsmasq -k -C /etc/arlo-dnsmasq.conf
 sleep 1

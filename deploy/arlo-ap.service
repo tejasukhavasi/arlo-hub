@@ -11,8 +11,9 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/home/teja/arlo-monitor/pi/ap-up.sh
-ExecStop=/home/teja/arlo-monitor/pi/ap-down.sh
+# Run via bash so a missing executable bit (tar extract drops it) never breaks boot.
+ExecStart=/bin/bash /home/teja/arlo-monitor/pi/ap-up.sh
+ExecStop=/bin/bash /home/teja/arlo-monitor/pi/ap-down.sh
 
 [Install]
 WantedBy=multi-user.target

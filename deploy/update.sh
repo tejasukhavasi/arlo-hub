@@ -23,6 +23,9 @@ else
   exit 1
 fi
 
+# tar extract drops the executable bit; restore it on helper scripts.
+chmod +x pi/*.sh deploy/*.sh 2>/dev/null || true
+
 if [ -x .venv/bin/pip ]; then
   echo "-- refreshing Python deps --"
   .venv/bin/pip install -q -r requirements.txt || true
