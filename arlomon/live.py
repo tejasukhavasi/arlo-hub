@@ -31,7 +31,9 @@ log = logging.getLogger(__name__)
 
 GST = shutil.which("gst-launch-1.0")
 GST_INSPECT = shutil.which("gst-inspect-1.0")
+FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
 PLAYLIST = "index.m3u8"
+MIN_FRAME_BYTES = 1000
 
 PREROLL_SECONDS = 2.5      # give the camera's RTSP server time to come up after the wake
 RETRY_WAIT = 1.0          # pause between connection attempts
@@ -168,6 +170,78 @@ class LiveManager:
     def _info(self, camera_id: str) -> dict:
         return {"hls": f"/live/{camera_id}/{PLAYLIST}", "external": False,
                 "expires_in": int(self.idle_timeout)}
+
+    async def snapshot_frame(self, camera_id: str) -> bytes | None:
+        """Grab one JPEG for the camera tile, reusing the reliable live path.
+
+        If a live stream is already running, pull a frame from its newest HLS
+        segment (instant, no camera interaction, non-disruptive). Otherwise
+        prime the camera with the same keep-stream-on retry logic as live view,
+        grab a frame, then let it go back to sleep.
+        """
+        st = self.streams.get(camera_id)
+        if st and st.alive():
+            st.last_used = time.monotonic()
+            data = await self._frame_from_segments(camera_id, wait_s=3.0)
+            if data:
+                return data
+        if self.external_hls or not GST:
+            return None
+        async with self._lock(camera_id):
+            st = self.streams.get(camera_id)
+            already = bool(st and st.alive())
+            if not already:
+                if st:
+                    await self._stop(camera_id)
+                if not await self._launch(camera_id):
+                    return None
+            try:
+                return await self._frame_from_segments(camera_id, wait_s=6.0)
+            finally:
+                if not already:
+                    await self._stop(camera_id)
+
+    async def _frame_from_segments(self, camera_id: str, wait_s: float = 2.0) -> bytes | None:
+        """Decode a single JPEG from the newest HLS segment on disk."""
+        out_dir = self.root / camera_id
+        deadline = time.monotonic() + wait_s
+        seg = None
+        while time.monotonic() < deadline:
+            segs = [p for p in out_dir.glob("*.ts") if p.exists()]
+            if segs:
+                seg = max(segs, key=lambda p: p.stat().st_mtime)
+                break
+            await asyncio.sleep(0.3)
+        if not seg:
+            return None
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error",
+                "-sseof", "-1", "-i", str(seg), "-frames:v", "1", "-q:v", "3",
+                "-f", "image2", "-c:v", "mjpeg", "pipe:1",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            data, _ = await asyncio.wait_for(proc.communicate(), 10)
+        except asyncio.TimeoutError:
+            try:
+                proc.kill()
+            except ProcessLookupError:
+                pass
+            return None
+        except Exception:
+            return None
+        if proc.returncode == 0 and data and len(data) > MIN_FRAME_BYTES:
+            return data
+        # -sseof can fail on a tiny segment; retry from the start.
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error",
+                "-i", str(seg), "-frames:v", "1", "-q:v", "3",
+                "-f", "image2", "-c:v", "mjpeg", "pipe:1",
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            data, _ = await asyncio.wait_for(proc.communicate(), 10)
+        except Exception:
+            return None
+        return data if proc.returncode == 0 and data and len(data) > MIN_FRAME_BYTES else None
 
     async def _launch(self, camera_id: str) -> bool:
         # Battery cameras take a moment to start serving RTSP after the wake, and

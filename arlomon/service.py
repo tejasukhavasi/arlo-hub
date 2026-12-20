@@ -73,16 +73,18 @@ class Monitor:
     # ---- on-demand snapshot ------------------------------------------
     async def snapshot(self, camera_id: str) -> str | None:
         """Ask the camera for a still, store it as the tile image, return its URL."""
-        data = await self.source.snapshot(camera_id)
+        # Primary path: reuse the live pipeline, which reliably opens the camera's
+        # RTSP server (keep-stream-on retry). If live is already running we just
+        # steal a frame from its newest segment - no camera interaction.
+        data = None
+        if self.live:
+            try:
+                data = await self.live.snapshot_frame(camera_id)
+            except Exception:
+                log.exception("snapshot via live path failed for %s", camera_id)
+        # Fallback: the camera's own upload-snapshot (unreliable on battery cams).
         if not data:
-            # The camera's upload-snapshot is unreliable on battery cams; fall back
-            # to grabbing a frame from the RTSP stream (the live-view path).
-            url = await self.source.stream_url(camera_id)
-            if url and url.startswith("rtsp"):
-                try:
-                    data = await grab_frame(url)
-                finally:
-                    await self.source.end_stream(camera_id)
+            data = await self.source.snapshot(camera_id)
         if not data:
             return None
         rel = self.store.save_snapshot(camera_id, data)
