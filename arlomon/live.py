@@ -33,7 +33,7 @@ GST = shutil.which("gst-launch-1.0")
 GST_INSPECT = shutil.which("gst-inspect-1.0")
 PLAYLIST = "index.m3u8"
 
-PREROLL_SECONDS = 1.5      # give the camera's RTSP server time to come up after the wake
+PREROLL_SECONDS = 2.5      # give the camera's RTSP server time to come up after the wake
 RETRY_WAIT = 1.0          # pause between connection attempts
 ATTEMPT_TIMEOUT = 6.0     # how long to wait for a playlist on each attempt
 
@@ -174,24 +174,26 @@ class LiveManager:
         # the first connection can fail ("Could not open resource"). Re-poke and
         # retry until the camera is streaming or the overall deadline passes.
         out_dir = self.root / camera_id
+        # Start the camera stream ONCE (quality + UserStreamActive) and keep it on
+        # across retries. Toggling it off between attempts prevents the camera's
+        # RTSP server (which takes a couple seconds to come up) from ever stabilising.
+        url = await self.source.stream_url(camera_id)
+        if not url:
+            return False
+        is_rtsp = url.startswith("rtsp")
+        if not is_rtsp and "://" not in url:
+            url = Path(url).resolve().as_uri()
+        if is_rtsp:
+            await asyncio.sleep(PREROLL_SECONDS)
         overall_deadline = time.monotonic() + max(self.start_timeout, ATTEMPT_TIMEOUT + 3)
         attempt = 0
         last_err = ""
         while time.monotonic() < overall_deadline:
             attempt += 1
-            url = await self.source.stream_url(camera_id)   # wakes / re-asserts the stream
-            if not url:
-                return False
-            if attempt == 1 and url.startswith("rtsp"):
-                await asyncio.sleep(PREROLL_SECONDS)
             shutil.rmtree(out_dir, ignore_errors=True)
             out_dir.mkdir(parents=True, exist_ok=True)
-            if url.startswith("rtsp"):
-                args = _rtsp_pipeline(url, out_dir, self.segment_seconds, self.playlist_files)
-            else:
-                if "://" not in url:
-                    url = Path(url).resolve().as_uri()
-                args = _file_pipeline(url, out_dir, self.segment_seconds, self.playlist_files)
+            args = (_rtsp_pipeline(url, out_dir, self.segment_seconds, self.playlist_files)
+                    if is_rtsp else _file_pipeline(url, out_dir, self.segment_seconds, self.playlist_files))
             log.info("live: starting HLS for %s (attempt %d)", camera_id, attempt)
             proc = await asyncio.create_subprocess_exec(
                 *args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
@@ -216,10 +218,30 @@ class LiveManager:
                 log.info("live: %s ready (attempt %d)", camera_id, attempt)
                 return True
             log.warning("live: %s attempt %d failed: %s", camera_id, attempt, last_err or "no playlist yet")
-            await self._stop(camera_id)
+            # Kill just this attempt's pipeline; DO NOT end the camera stream.
+            await self._kill_proc(camera_id)
+            if is_rtsp:
+                await self.source.wake(camera_id)   # keep UserStreamActive on
             await asyncio.sleep(RETRY_WAIT)
         log.error("live: %s did not start within %ss: %s", camera_id, self.start_timeout, last_err)
+        await self.source.end_stream(camera_id)     # gave up -> let the camera sleep
         return False
+
+    async def _kill_proc(self, camera_id: str) -> None:
+        """Stop a failed attempt's pipeline without telling the camera to stop streaming."""
+        st = self.streams.pop(camera_id, None)
+        if st and st.alive():
+            try:
+                st.proc.terminate()
+                try:
+                    await asyncio.wait_for(st.proc.wait(), 3)
+                except asyncio.TimeoutError:
+                    st.proc.kill()
+                    await st.proc.wait()
+            except ProcessLookupError:
+                pass
+        if st:
+            shutil.rmtree(st.dir, ignore_errors=True)
 
     async def stop(self, camera_id: str) -> None:
         async with self._lock(camera_id):
