@@ -54,6 +54,7 @@ DEFAULT_ENDPOINTS = {
     "device": "GET /device/{serial}",
     "status_request": "POST /device/{serial}/statusrequest",
     "register_set": "POST /device/{serial}/registerset",
+    "quality": "POST /device/{serial}/quality",
     "snapshot": "POST /device/{serial}/snapshot",
     "snapshot_get": "GET /snapshot/{serial}",
     "mic": "POST /device/{serial}/audiomic",
@@ -92,6 +93,9 @@ class ArloLocalSource(CameraSource):
         self.rtsp_template = options.get("rtsp_url", DEFAULT_RTSP)
         self.stream_start = options.get("stream_start", STREAM_START)
         self.stream_stop = options.get("stream_stop", STREAM_STOP)
+        # Quality/RA_PARAMS to send before UserStreamActive; this is what actually
+        # starts RTSP. low | medium | high | subscription | insane.
+        self.stream_quality = options.get("stream_quality", "high")
         self.rtp_audio_port = int(options.get("rtp_audio_port", 5000))
         self.poll_seconds = float(options.get("poll_seconds", 300))
         self.snapshot_wait = float(options.get("snapshot_wait_seconds", 12))
@@ -205,7 +209,12 @@ class ArloLocalSource(CameraSource):
         if not ip:
             log.error("no IP known for camera %s; is it registered?", camera_id)
             return None
-        # Wake the camera and ask it to start its RTSP server.
+        # Full stream-start sequence. The quality/RA_PARAMS message is what
+        # actually configures and starts the camera's RTSP server; UserStreamActive
+        # alone does NOT open the stream. The camera's command port (4000) stays
+        # reachable even when idle, so this works without waiting for a wake window.
+        await self._call("quality", body={"quality": self.stream_quality},
+                         quiet=True, serial=camera_id)
         await self._call("register_set", body=dict(self.stream_start), serial=camera_id)
         return self.rtsp_template.format(ip=ip, serial=camera_id)
 
