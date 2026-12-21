@@ -35,12 +35,15 @@ live:
   segment_seconds: 1
   idle_timeout: 45
   max_seconds: 300
-  # Keep-alive experiment: tune ALL cameras (incl. battery) to find the longest
-  # interval that keeps each reachable. Switch to "charging" once tuned to spare
-  # battery cams, or "off" to disable. See keepalive.py.
+  # Keep-alive: poke cameras so they stay reachable for on-demand live view.
+  # Interval was tuned empirically against a Pro 3 on battery - the deep-sleep
+  # cliff is ~165-195s, so 150s is pinned (min==max) with a safety margin.
+  # policy: "all" keeps battery cams live too (at a battery cost); "charging"
+  # spares battery cams and pokes only powered ones; "off" disables.
+  # To re-run auto-tuning, raise keepalive_max_interval above the min.
   keepalive: all
-  keepalive_min_interval: 45
-  keepalive_max_interval: 300
+  keepalive_min_interval: 150
+  keepalive_max_interval: 150
   keepalive_step: 30
   keepalive_grow_after: 5
   keepalive_tick: 5
