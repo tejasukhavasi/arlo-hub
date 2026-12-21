@@ -35,6 +35,15 @@ live:
   segment_seconds: 1
   idle_timeout: 45
   max_seconds: 300
+  # Keep-alive experiment: tune ALL cameras (incl. battery) to find the longest
+  # interval that keeps each reachable. Switch to "charging" once tuned to spare
+  # battery cams, or "off" to disable. See keepalive.py.
+  keepalive: all
+  keepalive_min_interval: 45
+  keepalive_max_interval: 300
+  keepalive_step: 30
+  keepalive_grow_after: 5
+  keepalive_tick: 5
 
 # Two-way audio ("Call"), experimental. Flip to true to try it (needs ffmpeg).
 audio:

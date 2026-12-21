@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import hmac
 import json
+import logging
 from pathlib import Path
 
 from starlette.applications import Starlette
@@ -22,6 +23,7 @@ from .service import Monitor
 from .talk import talk_endpoint
 
 HLS_TYPES = {".m3u8": "application/vnd.apple.mpegurl", ".ts": "video/mp2t"}
+log = logging.getLogger(__name__)
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 COOKIE = "arlomon_token"
@@ -84,6 +86,10 @@ def create_app(cfg: Config, monitor: Monitor | None = None) -> Starlette:
             d["can_talk"] = mon.cfg.audio.talk_enabled and (
                 not caps or "Speaker" in caps)
             d["can_live"] = bool(mon.live and mon.live.available)
+            d["charging"] = (c.extra or {}).get("charging")
+            ka = mon.keepalive.tuners.get(c.id)
+            d["reachable"] = ka.reachable if ka else None
+            d["keepalive_interval"] = round(ka.interval, 0) if ka else None
             out.append(d)
         return JSONResponse(out)
 
@@ -111,6 +117,14 @@ def create_app(cfg: Config, monitor: Monitor | None = None) -> Starlette:
             return JSONResponse({"error": "live view is disabled"}, 503)
         if not store.get_camera(cid):
             return JSONResponse({"error": "unknown camera"}, 404)
+        # Fast-fail if the camera is a battery cam that has deep-slept: it is
+        # unreachable until PIR motion wakes it, so don't spin for 15s.
+        if await mon.source_reachable(cid) is False:
+            return JSONResponse(
+                {"error": "camera asleep", "reachable": False,
+                 "detail": "Battery camera is in deep sleep and unreachable. "
+                           "Trigger motion in front of it to wake it, then retry."},
+                503)
         info = await mon.live.ensure(cid)
         if not info:
             return JSONResponse({"error": "could not start live view"}, 502)
@@ -140,6 +154,21 @@ def create_app(cfg: Config, monitor: Monitor | None = None) -> Starlette:
         except (TypeError, ValueError):
             limit = 200
         return JSONResponse(RING.records(level, limit))
+
+    async def keepalive(request: Request):
+        if request.method == "POST":
+            try:
+                body = await request.json()
+            except Exception:
+                body = {}
+            allowed = {"policy", "min_interval", "max_interval", "step", "grow_after"}
+            params = {k: body[k] for k in allowed if k in body}
+            if "policy" in params and params["policy"] not in ("off", "charging", "all"):
+                return JSONResponse({"error": "policy must be off|charging|all"}, 400)
+            mon.keepalive.set_params(**params)
+            log.info("keepalive: params updated -> %s", {k: getattr(mon.keepalive, k)
+                     for k in ("policy", "min_interval", "max_interval", "step", "grow_after")})
+        return JSONResponse(mon.keepalive.stats())
 
     async def snapshot(request: Request):
         cid = request.path_params["id"]
@@ -224,6 +253,7 @@ def create_app(cfg: Config, monitor: Monitor | None = None) -> Starlette:
         Route("/api/signals", signals),
         Route("/api/mode", mode, methods=["GET", "PUT"]),
         Route("/api/logs", logs),
+        Route("/api/keepalive", keepalive, methods=["GET", "POST"]),
         Route("/api/live", live),
         Route("/live/{id}/{file}", live_file),
         Mount("/hooks", routes=mon.source.routes()),

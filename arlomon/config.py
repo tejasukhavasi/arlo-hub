@@ -53,6 +53,13 @@ class LiveConfig:
     max_seconds: int = 300                  # hard cap per live session (battery protection)
     start_timeout: int = 15                 # give up if no playlist appears in this long
     external_hls: str | None = None         # e.g. http://pi:1984/api/stream.m3u8?src={id} (go2rtc)
+    # Keep-alive: poke cameras so they stay reachable for on-demand live view.
+    keepalive: str = "charging"             # off | charging | all
+    keepalive_min_interval: int = 45        # floor (and probe interval while asleep)
+    keepalive_max_interval: int = 300       # ceiling the tuner will grow toward
+    keepalive_step: int = 30                # interval change per adjustment
+    keepalive_grow_after: int = 5           # successes at an interval before growing it
+    keepalive_tick: int = 5                 # how often the loop checks for due pokes
 
 
 @dataclass

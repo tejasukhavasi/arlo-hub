@@ -44,6 +44,15 @@ class CameraSource(abc.ABC):
         return None
 
     # ---- optional capabilities (overridden where supported) ----------
+    async def keepalive_poke(self, camera_id: str) -> bool | None:
+        """Poke a battery camera to keep it awake/reachable; True if it answered,
+        None if the source has no keep-alive mechanism."""
+        return None
+
+    async def reachable(self, camera_id: str) -> bool | None:
+        """Whether the camera is reachable right now, or None if unknown."""
+        return None
+
     async def camera_ip(self, camera_id: str) -> str | None:
         """The camera's current IP, if known (used for the audio backchannel)."""
         return None

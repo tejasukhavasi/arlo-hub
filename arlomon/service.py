@@ -9,6 +9,7 @@ from pathlib import Path
 from .bus import Bus
 from .config import Config
 from .detection import Analyzer
+from .keepalive import KeepAlive
 from .live import LiveManager
 from .models import Camera, CameraEvent, EventKind, Mode, Severity, Signal
 from .notify import Notifier, make_notifiers
@@ -37,6 +38,13 @@ class Monitor:
             idle_timeout=cfg.live.idle_timeout, max_seconds=cfg.live.max_seconds,
             start_timeout=cfg.live.start_timeout, external_hls=cfg.live.external_hls,
         ) if cfg.live.enabled else None
+        self.keepalive = KeepAlive(
+            policy=cfg.live.keepalive,
+            min_interval=cfg.live.keepalive_min_interval,
+            max_interval=cfg.live.keepalive_max_interval,
+            step=cfg.live.keepalive_step,
+            grow_after=cfg.live.keepalive_grow_after,
+        )
         self._busy: dict[str, asyncio.Lock] = {}
         self._tasks: list[asyncio.Task] = []
         self._inflight: set[asyncio.Task] = set()
@@ -58,7 +66,8 @@ class Monitor:
         if self.live:
             self.live.start()
         self._tasks = [asyncio.create_task(self._health_loop()),
-                       asyncio.create_task(self._retention_loop())]
+                       asyncio.create_task(self._retention_loop()),
+                       asyncio.create_task(self._keepalive_loop())]
 
     async def stop(self) -> None:
         for t in self._tasks:
@@ -190,6 +199,65 @@ class Monitor:
                     await self._emit_signal(s)
             except Exception:
                 log.exception("health check failed")
+
+    async def _keepalive_loop(self) -> None:
+        """Poke cameras per policy so they stay reachable, letting the tuner find
+        the longest workable interval per camera (see keepalive.py)."""
+        # Only run if the source actually overrides keepalive_poke (not the base stub).
+        if type(self.source).keepalive_poke is CameraSource.keepalive_poke:
+            log.info("keepalive: source has no poke mechanism; loop disabled")
+            return
+        # Keep looping even when policy is "off" so it can be flipped on at runtime.
+        tick = max(1, self.cfg.live.keepalive_tick)
+        while True:
+            await asyncio.sleep(tick)
+            if self.keepalive.policy == "off":
+                continue
+            now = time.monotonic()
+            try:
+                for cam in self.store.list_cameras():
+                    charging = (cam.extra or {}).get("charging")
+                    if not self.keepalive.applies(charging):
+                        continue
+                    if not self.keepalive.due(cam.id, now):
+                        continue
+                    ok = bool(await self.source.keepalive_poke(cam.id))
+                    t = self.keepalive.tuner(cam.id)
+                    was = t.reachable
+                    self.keepalive.record(cam.id, ok, time.monotonic())
+                    self._note_reachability(cam, was, t.reachable)
+            except Exception:
+                log.exception("keepalive loop iteration failed")
+
+    def _keepalive_ever_on(self) -> bool:
+        return self.keepalive.policy in ("charging", "all")
+
+    def _note_reachability(self, cam, was, now_reach) -> None:
+        """Log transitions and push online state to the UI when it flips."""
+        if was == now_reach:
+            return
+        t = self.keepalive.tuner(cam.id)
+        if now_reach:
+            log.info("keepalive: %s REACHABLE (interval now %.0fs)", cam.id, t.interval)
+        else:
+            ceil = t.last_drop_interval
+            log.warning("keepalive: %s UNREACHABLE after poke at %.0fs interval "
+                        "(proven-stable %.0fs); camera slept",
+                        cam.id, ceil or t.interval, t.proven or 0)
+        cam.online = bool(now_reach)
+        self.store.upsert_camera(cam)
+        d = cam.to_dict()
+        d["reachable"] = now_reach
+        self.bus.publish("live", {"type": "camera", "camera": d})
+
+    async def source_reachable(self, camera_id: str) -> bool | None:
+        probe = getattr(self.source, "reachable", None)
+        if probe is None:
+            return None
+        try:
+            return await probe(camera_id)
+        except Exception:
+            return None
 
     async def _retention_loop(self) -> None:
         while True:

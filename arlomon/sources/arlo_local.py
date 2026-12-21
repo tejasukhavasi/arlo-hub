@@ -72,6 +72,9 @@ IP_KEYS = ("ip", "IPAddr", "ip_address", "IPAddress")
 MODEL_KEYS = ("model_number", "ModelNumber", "model", "SystemModelNumber")
 BATTERY_KEYS = ("BatPercent", "battery_percent", "battery")
 SIGNAL_KEYS = ("SignalStrengthIndicator", "signal_strength", "signal")
+CHARGER_KEYS = ("ChargerTech", "charger_tech", "charger")
+CHARGING_STATE_KEYS = ("ChargingState", "charging_state")
+CAMERA_CMD_PORT = 4000   # the port the camera listens on for base->camera commands
 
 
 def _first(d: dict[str, Any], keys, default=None):
@@ -147,6 +150,13 @@ class ArloLocalSource(CameraSource):
                 cam.signal = int(sig)
             except (TypeError, ValueError):
                 pass
+        charger = _first(d, CHARGER_KEYS)
+        state = _first(d, CHARGING_STATE_KEYS)
+        if charger is not None or state is not None:
+            raw = charger if charger is not None else state
+            cam.extra["charger"] = raw
+            # "None"/"none"/0/"Off" => on battery; anything else => powered/charging.
+            cam.extra["charging"] = str(raw).strip().lower() not in ("none", "", "0", "off", "false")
         ip = _first(d, IP_KEYS)
         if ip:
             cam.extra["ip"] = ip
@@ -211,8 +221,9 @@ class ArloLocalSource(CameraSource):
             return None
         # Full stream-start sequence. The quality/RA_PARAMS message is what
         # actually configures and starts the camera's RTSP server; UserStreamActive
-        # alone does NOT open the stream. The camera's command port (4000) stays
-        # reachable even when idle, so this works without waiting for a wake window.
+        # alone does NOT open the stream. NB: a battery camera that has deep-slept
+        # is unreachable on port 4000 until PIR motion wakes it - these calls then
+        # silently no-op and RTSP never opens (see keepalive.py / reachable()).
         await self._call("quality", body={"quality": self.stream_quality},
                          quiet=True, serial=camera_id)
         await self._call("register_set", body=dict(self.stream_start), serial=camera_id)
@@ -226,6 +237,35 @@ class ArloLocalSource(CameraSource):
         # Re-assert UserStreamActive so the camera keeps streaming during a clip.
         await self._call("register_set", body=dict(self.stream_start), quiet=True,
                          serial=camera_id)
+
+    async def keepalive_poke(self, camera_id: str) -> bool:
+        """Poke the camera to reset its idle timer; True if it answered.
+
+        Uses statusRequest - a cheap base->camera message that both keeps the
+        camera in connected-standby and tells us whether it is still reachable.
+        """
+        res = await self._call("status_request", quiet=True, serial=camera_id)
+        return bool(res and (res.get("result") if isinstance(res, dict) else res))
+
+    async def reachable(self, camera_id: str) -> bool | None:
+        """Fast check (no base round-trip): can we open the camera's command port?
+
+        None if we don't even know the camera's IP yet.
+        """
+        ip = await self._ip(camera_id)
+        if not ip:
+            return None
+        try:
+            fut = asyncio.open_connection(ip, CAMERA_CMD_PORT)
+            _, writer = await asyncio.wait_for(fut, timeout=2.5)
+            writer.close()
+            try:
+                await writer.wait_closed()
+            except Exception:
+                pass
+            return True
+        except (asyncio.TimeoutError, OSError):
+            return False
 
     async def snapshot(self, camera_id: str) -> bytes | None:
         """Ask the camera for a still and return the JPEG bytes."""
