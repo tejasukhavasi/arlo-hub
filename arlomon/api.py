@@ -77,10 +77,12 @@ def create_app(cfg: Config, monitor: Monitor | None = None) -> Starlette:
         for c in store.list_cameras():
             d = c.to_dict()
             d.pop("stream_url", None)
-            t = store.latest_thumb(c.id)
+            t, t_ts = store.latest_thumb_info(c.id)
             d["thumb_url"] = f"/media/{t}" if t else None
-            snap = store.snapshot_rel(c.id)
+            d["thumb_ts"] = t_ts
+            snap, s_ts = store.snapshot_info(c.id)
             d["snapshot_url"] = f"/media/{snap}" if snap else None
+            d["snapshot_ts"] = s_ts
             d["enabled"] = not store.camera_disabled(c.id)
             caps = (c.extra or {}).get("capabilities") or []
             d["can_talk"] = mon.cfg.audio.talk_enabled and (

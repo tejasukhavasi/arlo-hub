@@ -171,9 +171,14 @@ class Store:
         }
 
     def latest_thumb(self, camera_id: str) -> str | None:
-        rows = self._exec("SELECT thumb FROM events WHERE camera_id=? AND thumb IS NOT NULL "
+        rel, _ = self.latest_thumb_info(camera_id)
+        return rel
+
+    def latest_thumb_info(self, camera_id: str) -> tuple[str | None, float | None]:
+        """The most recent motion-alert thumbnail for a camera, with its event time."""
+        rows = self._exec("SELECT thumb, ts FROM events WHERE camera_id=? AND thumb IS NOT NULL "
                           "ORDER BY ts DESC LIMIT 1", (camera_id,))
-        return rows[0]["thumb"] if rows else None
+        return (rows[0]["thumb"], rows[0]["ts"]) if rows else (None, None)
 
     # ---- on-demand snapshots (the camera tile image) -----------------
     def save_snapshot(self, camera_id: str, data: bytes) -> str:
@@ -188,8 +193,16 @@ class Store:
         return rel
 
     def snapshot_rel(self, camera_id: str) -> str | None:
+        rel, _ = self.snapshot_info(camera_id)
+        return rel
+
+    def snapshot_info(self, camera_id: str) -> tuple[str | None, float | None]:
+        """The on-demand snapshot for a camera, with the time it was taken."""
         rel = self.get_setting(f"snap:{camera_id}")
-        return rel if rel and (self.media_dir / rel).exists() else None
+        if not (rel and (self.media_dir / rel).exists()):
+            return None, None
+        ts = self.get_setting(f"snapts:{camera_id}")
+        return rel, (float(ts) if ts else None)
 
     # ---- signals -----------------------------------------------------
     def add_signal(self, s: Signal) -> None:

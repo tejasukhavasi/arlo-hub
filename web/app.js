@@ -26,7 +26,13 @@ document.querySelectorAll(".mode button").forEach((b) => b.addEventListener("cli
 }));
 
 // ---------- cameras ----------
-function tileImage(c) { return c.snapshot_url || c.thumb_url || null; }
+// Show the most recent image: the latest motion-alert thumbnail by default,
+// unless an on-demand snapshot was taken more recently (newest wins).
+function tileImage(c) {
+  const tThumb = c.thumb_ts || 0, tSnap = c.snapshot_ts || 0;
+  if (c.thumb_url && c.snapshot_url) return tSnap > tThumb ? c.snapshot_url : c.thumb_url;
+  return c.thumb_url || c.snapshot_url || null;
+}
 
 function renderCameras() {
   const el = $("#cams");
@@ -107,7 +113,7 @@ function renderCameras() {
 
 function applySnapshot(id, url) {
   const c = state.cameras.get(id);
-  if (c) { c.snapshot_url = url; renderCameras(); }
+  if (c) { c.snapshot_url = url; c.snapshot_ts = Date.now() / 1000; renderCameras(); }
 }
 
 // ---------- timeline ----------
@@ -224,7 +230,7 @@ function connectLive() {
     if (msg.type === "event") {
       state.events.unshift(msg.event);
       const cam = state.cameras.get(msg.event.camera_id);
-      if (cam && msg.event.thumb_url && !cam.snapshot_url) { cam.thumb_url = msg.event.thumb_url; renderCameras(); }
+      if (cam && msg.event.thumb_url) { cam.thumb_url = msg.event.thumb_url; cam.thumb_ts = msg.event.ts; renderCameras(); }
       renderTimeline(msg.event.id);
     }
     if (msg.type === "signal") toast(`${msg.signal.title}${msg.signal.message ? " — " + msg.signal.message : ""}`, msg.signal.severity);

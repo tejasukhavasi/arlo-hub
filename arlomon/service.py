@@ -167,6 +167,8 @@ class Monitor:
         signal = self.rules.evaluate(ev, detections, self.mode, cam)
         self.store.add_event(ev, clip, thumb, detections, signal.severity.value)
         event = self.store.get_event(ev.id)
+        for k in ("clip", "thumb"):
+            event[f"{k}_url"] = f"/media/{event[k]}" if event.get(k) else None
         self.bus.publish("live", {"type": "event", "event": event})
         await self._emit_signal(signal, thumb)
 

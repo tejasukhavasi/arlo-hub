@@ -39,6 +39,27 @@ def test_store_roundtrip_and_retention(tmp_path):
     assert len(s.list_signals()) == 1
 
 
+def test_tile_image_latest_alert_and_snapshot(tmp_path):
+    s = Store(tmp_path)
+    s.upsert_camera(Camera("c1", "Cam"))
+    # No alerts yet -> no thumb.
+    assert s.latest_thumb_info("c1") == (None, None)
+    assert s.snapshot_info("c1") == (None, None)
+    # Two alerts; the newer one's thumbnail wins, with its event time.
+    e1 = CameraEvent("c1", EventKind.MOTION, ts=1000.0)
+    e2 = CameraEvent("c1", EventKind.MOTION, ts=2000.0)
+    t1 = s.media_path_for("c1", e1.id, e1.ts, ".jpg"); t1.write_bytes(b"j")
+    t2 = s.media_path_for("c1", e2.id, e2.ts, ".jpg"); t2.write_bytes(b"j")
+    s.add_event(e1, thumb=t1, severity="alert")
+    s.add_event(e2, thumb=t2, severity="alert")
+    rel, ts = s.latest_thumb_info("c1")
+    assert ts == 2000.0 and rel == s.rel(t2)
+    # An on-demand snapshot records its own timestamp.
+    s.save_snapshot("c1", b"snap")
+    srel, sts = s.snapshot_info("c1")
+    assert srel and sts and sts > 0
+
+
 # ---------- zones ----------
 def test_zones():
     sq = [[0, .5], [1, .5], [1, 1], [0, 1]]
