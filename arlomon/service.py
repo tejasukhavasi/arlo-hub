@@ -104,12 +104,16 @@ class Monitor:
             data = await self.source.snapshot(camera_id)
         if not data:
             return None
-        rel = self.store.save_snapshot(camera_id, data)
-        url = f"/media/{rel}?t={int(time.time())}"
+        rel, ts = self.store.save_snapshot(camera_id, data)
+        url = f"/media/{rel}?t={int(ts)}"
         cam = self.store.get_camera(camera_id)
         if cam:
+            # Broadcast snapshot_url AND snapshot_ts so every other client's tile
+            # (which picks the newest of snapshot_ts vs thumb_ts) actually switches
+            # to the new snapshot instead of keeping its last alert thumbnail.
             self.bus.publish("live", {"type": "camera",
-                                      "camera": {**cam.to_dict(), "snapshot_url": url}})
+                                      "camera": {**cam.to_dict(),
+                                                 "snapshot_url": url, "snapshot_ts": ts}})
         return url
 
     async def drain(self) -> None:

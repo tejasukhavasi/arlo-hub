@@ -181,16 +181,22 @@ class Store:
         return (rows[0]["thumb"], rows[0]["ts"]) if rows else (None, None)
 
     # ---- on-demand snapshots (the camera tile image) -----------------
-    def save_snapshot(self, camera_id: str, data: bytes) -> str:
-        """Store a still for a camera's tile; returns its media-relative path."""
+    def save_snapshot(self, camera_id: str, data: bytes) -> tuple[str, float]:
+        """Store a still for a camera's tile; returns (media-relative path, timestamp).
+
+        The timestamp is recorded and returned so every surface (the live bus
+        broadcast and a later /api/cameras fetch) can use the SAME value for
+        'newest wins' tile selection and for cache-busting the stable filename.
+        """
         safe = "".join(c for c in camera_id if c.isalnum() or c in "-_") or "cam"
         p = self.media_dir / "snapshots" / f"{safe}.jpg"
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(data)
         rel = self.rel(p)
+        ts = time.time()
         self.set_setting(f"snap:{camera_id}", rel)
-        self.set_setting(f"snapts:{camera_id}", str(time.time()))
-        return rel
+        self.set_setting(f"snapts:{camera_id}", str(ts))
+        return rel, ts
 
     def snapshot_rel(self, camera_id: str) -> str | None:
         rel, _ = self.snapshot_info(camera_id)

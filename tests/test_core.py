@@ -54,10 +54,13 @@ def test_tile_image_latest_alert_and_snapshot(tmp_path):
     s.add_event(e2, thumb=t2, severity="alert")
     rel, ts = s.latest_thumb_info("c1")
     assert ts == 2000.0 and rel == s.rel(t2)
-    # An on-demand snapshot records its own timestamp.
-    s.save_snapshot("c1", b"snap")
+    # An on-demand snapshot records its own timestamp, returned for reuse by the
+    # broadcast + cache-bust so every client's tile converges on it.
+    rel, snap_ts = s.save_snapshot("c1", b"snap")
+    assert rel and snap_ts > 0
     srel, sts = s.snapshot_info("c1")
-    assert srel and sts and sts > 0
+    assert srel == rel and sts == snap_ts
+    assert snap_ts > ts  # newer than the latest alert thumbnail -> snapshot wins
 
 
 # ---------- zones ----------

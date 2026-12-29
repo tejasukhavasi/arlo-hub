@@ -81,7 +81,9 @@ def create_app(cfg: Config, monitor: Monitor | None = None) -> Starlette:
             d["thumb_url"] = f"/media/{t}" if t else None
             d["thumb_ts"] = t_ts
             snap, s_ts = store.snapshot_info(c.id)
-            d["snapshot_url"] = f"/media/{snap}" if snap else None
+            # Cache-bust: snapshots overwrite a stable per-camera filename, so
+            # without ?t= a reload would serve the browser's cached old image.
+            d["snapshot_url"] = f"/media/{snap}?t={int(s_ts or 0)}" if snap else None
             d["snapshot_ts"] = s_ts
             d["enabled"] = not store.camera_disabled(c.id)
             caps = (c.extra or {}).get("capabilities") or []
