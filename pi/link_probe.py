@@ -85,13 +85,27 @@ def parse_station_dump(text: str) -> dict[str, dict]:
     return stations
 
 
-def neigh_map(iface: str) -> dict[str, str]:
-    """mac -> ip from the ARP/neighbour table on the AP interface."""
+def lease_map() -> dict[str, str]:
+    """mac -> ip from the dnsmasq lease file (survives idle; ARP doesn't)."""
     out: dict[str, str] = {}
+    for path in ("/var/lib/misc/dnsmasq.leases", "/var/lib/dnsmasq/dnsmasq.leases"):
+        try:
+            for line in Path(path).read_text().splitlines():
+                parts = line.split()
+                if len(parts) >= 3 and ":" in parts[1]:
+                    out[parts[1].lower()] = parts[2]
+        except OSError:
+            pass
+    return out
+
+
+def neigh_map(iface: str) -> dict[str, str]:
+    """mac -> ip, preferring dnsmasq leases and falling back to the ARP table."""
+    out = lease_map()
     for line in sh("ip", "-4", "neigh", "show", "dev", iface).splitlines():
         parts = line.split()
         if len(parts) >= 5 and parts[1] == "lladdr":
-            out[parts[2].lower()] = parts[0]
+            out.setdefault(parts[2].lower(), parts[0])
     return out
 
 
@@ -104,13 +118,19 @@ def tcp_open(ip: str, port: int, timeout: float = 2.5) -> bool:
 
 
 def find_out_path() -> Path:
-    home = Path.home()
-    for d in (home / "arlo-data", home / "arlo-monitor" / "data", Path("./data")):
-        if (d / "arlomon.db").exists():
-            p = d / "media" / "diag"
-            p.mkdir(parents=True, exist_ok=True)
-            return p / "linkprobe.jsonl"
-    return home / "arlo-link-probe.jsonl"
+    # Search the invoking user's home and any /home/* (we often run as root but
+    # arlomon's served data dir lives under the normal user).
+    roots = [Path.home()] + sorted(Path("/home").glob("*")) if Path("/home").is_dir() else [Path.home()]
+    for home in roots:
+        for d in (home / "arlo-data", home / "arlo-monitor" / "data"):
+            if (d / "arlomon.db").exists():
+                p = d / "media" / "diag"
+                try:
+                    p.mkdir(parents=True, exist_ok=True)
+                    return p / "linkprobe.jsonl"
+                except OSError:
+                    pass
+    return Path.home() / "arlo-link-probe.jsonl"
 
 
 def main() -> None:
@@ -161,9 +181,10 @@ def main() -> None:
             line = {"ts": round(now, 1), "n_assoc": len(stations), "cams": cams}
             fh.write(json.dumps(line) + "\n")
             fh.flush()
+            def rch(v):
+                return "R" if v is True else ("x" if v is False else "?")
             summary = " ".join(
-                f"{c['ip'] or c['mac'][-5:]}:{'A' if c['associated'] else '-'}"
-                f"{'R' if c['reachable4000'] else 'x'}"
+                f"{c['ip'] or c['mac'][-5:]}:A{rch(c['reachable4000'])}"
                 f"wmm{'1' if c['wmm'] else '0'}/{c['inactive_ms']}ms"
                 for c in cams) or "(no stations associated)"
             print(f"[{time.strftime('%H:%M:%S')}] assoc={len(stations)} {summary}", flush=True)
