@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
+import signal
 import subprocess
 import time
 from pathlib import Path
@@ -35,9 +36,18 @@ FFMPEG = shutil.which("ffmpeg") or "ffmpeg"
 PLAYLIST = "index.m3u8"
 MIN_FRAME_BYTES = 1000
 
-PREROLL_SECONDS = 2.5      # give the camera's RTSP server time to come up after the wake
-RETRY_WAIT = 1.0          # pause between connection attempts
-ATTEMPT_TIMEOUT = 6.0     # how long to wait for a playlist on each attempt
+# Gentle streaming. Battery cameras have a single, fragile RTSP server; the real
+# hub sends ONE clean request and ONE clean teardown. Hammering it with rapid
+# connect bursts and abrupt kills wedges its stream daemon (ACKs commands but
+# never opens 554), recoverable only by a power cycle. So: at most a couple of
+# patient attempts, a clean SIGINT teardown (RTSP TEARDOWN frees the session),
+# and a cooldown so we never slam it right after a stop.
+PREROLL_SECONDS = 3.0      # give the camera's RTSP server time to come up after the prime
+RETRY_WAIT = 2.0           # pause before the one gentle retry
+ATTEMPT_TIMEOUT = 8.0      # how long to wait for a playlist on each attempt
+LAUNCH_ATTEMPTS = 2        # NEVER a burst - two patient tries, then give up cleanly
+COOLDOWN_SECONDS = 3.0     # minimum gap between a teardown and the next start on a camera
+TEARDOWN_GRACE = 4.0       # seconds to let gst-launch do a clean RTSP TEARDOWN on SIGINT
 
 
 def _have_element(name: str) -> bool:
@@ -122,6 +132,7 @@ class LiveManager:
         self.external_hls = external_hls
         self.streams: dict[str, LiveStream] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+        self._last_stop: dict[str, float] = {}
         self._reaper: asyncio.Task | None = None
 
     @property
@@ -140,6 +151,26 @@ class LiveManager:
 
     def _lock(self, camera_id: str) -> asyncio.Lock:
         return self._locks.setdefault(camera_id, asyncio.Lock())
+
+    def camera_lock(self, camera_id: str) -> asyncio.Lock:
+        """Per-camera lock, shared so other consumers (e.g. the motion recorder)
+        can serialise their RTSP access with live view and snapshots - the camera
+        serves only one RTSP client at a time."""
+        return self._lock(camera_id)
+
+    def is_active(self, camera_id: str) -> bool:
+        st = self.streams.get(camera_id)
+        return bool(st and st.alive())
+
+    async def _cooldown(self, camera_id: str) -> None:
+        """Wait out the cooldown since this camera's last teardown, so we never
+        slam its RTSP daemon right after a stop."""
+        last = self._last_stop.get(camera_id)
+        if last is None:
+            return
+        wait = COOLDOWN_SECONDS - (time.monotonic() - last)
+        if wait > 0:
+            await asyncio.sleep(wait)
 
     async def ensure(self, camera_id: str) -> dict | None:
         """Start the stream if needed, mark it used, return playback info."""
@@ -174,10 +205,9 @@ class LiveManager:
     async def snapshot_frame(self, camera_id: str) -> bytes | None:
         """Grab one JPEG for the camera tile, reusing the reliable live path.
 
-        If a live stream is already running, pull a frame from its newest HLS
-        segment (instant, no camera interaction, non-disruptive). Otherwise
-        prime the camera with the same keep-stream-on retry logic as live view,
-        grab a frame, then let it go back to sleep.
+        If a live stream is already running, pull a frame from its HLS (instant,
+        no camera interaction). Otherwise bring the stream up with the gentle
+        live pipeline, grab a frame from the playlist, then stop it cleanly.
         """
         st = self.streams.get(camera_id)
         if st and st.alive():
@@ -271,38 +301,33 @@ class LiveManager:
         return p if p.exists() else None
 
     async def _launch(self, camera_id: str) -> bool:
-        # Battery cameras take a moment to start serving RTSP after the wake, and
-        # the first connection can fail ("Could not open resource"). Re-poke and
-        # retry until the camera is streaming or the overall deadline passes.
+        # Gentle: never a burst. One clean prime, then at most LAUNCH_ATTEMPTS
+        # patient tries with a clean teardown between them. Hammering a camera's
+        # single RTSP server wedges it (see module header), so if two patient
+        # attempts don't open it, give up cleanly and let it be.
+        await self._cooldown(camera_id)
         out_dir = self.root / camera_id
-        # Start the camera stream ONCE (quality + UserStreamActive) and keep it on
-        # across retries. Toggling it off between attempts prevents the camera's
-        # RTSP server (which takes a couple seconds to come up) from ever stabilising.
-        url = await self.source.stream_url(camera_id)
+        url = await self.source.stream_url(camera_id)      # one prime (quality + UserStreamActive)
         if not url:
             return False
         is_rtsp = url.startswith("rtsp")
         if not is_rtsp and "://" not in url:
             url = Path(url).resolve().as_uri()
-        if is_rtsp:
-            await asyncio.sleep(PREROLL_SECONDS)
-        overall_deadline = time.monotonic() + max(self.start_timeout, ATTEMPT_TIMEOUT + 3)
-        attempt = 0
         last_err = ""
-        while time.monotonic() < overall_deadline:
-            attempt += 1
+        for attempt in range(1, LAUNCH_ATTEMPTS + 1):
+            if is_rtsp:
+                await asyncio.sleep(PREROLL_SECONDS)       # give RTSP time to come up
             shutil.rmtree(out_dir, ignore_errors=True)
             out_dir.mkdir(parents=True, exist_ok=True)
             args = (_rtsp_pipeline(url, out_dir, self.segment_seconds, self.playlist_files)
                     if is_rtsp else _file_pipeline(url, out_dir, self.segment_seconds, self.playlist_files))
-            log.info("live: starting HLS for %s (attempt %d)", camera_id, attempt)
+            log.info("live: starting HLS for %s (attempt %d/%d)", camera_id, attempt, LAUNCH_ATTEMPTS)
             proc = await asyncio.create_subprocess_exec(
                 *args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
             st = LiveStream(camera_id, out_dir, proc)
             self.streams[camera_id] = st
 
-            budget = min(ATTEMPT_TIMEOUT, overall_deadline - time.monotonic())
-            deadline = time.monotonic() + max(0.0, budget)
+            deadline = time.monotonic() + ATTEMPT_TIMEOUT
             ready = False
             while time.monotonic() < deadline:
                 if proc.returncode is not None:
@@ -318,50 +343,65 @@ class LiveManager:
             if ready:
                 log.info("live: %s ready (attempt %d)", camera_id, attempt)
                 return True
-            log.warning("live: %s attempt %d failed: %s", camera_id, attempt, last_err or "no playlist yet")
-            # Kill just this attempt's pipeline; DO NOT end the camera stream.
-            await self._kill_proc(camera_id)
-            if is_rtsp:
-                await self.source.wake(camera_id)   # keep UserStreamActive on
-            await asyncio.sleep(RETRY_WAIT)
-        log.error("live: %s did not start within %ss: %s", camera_id, self.start_timeout, last_err)
-        await self.source.end_stream(camera_id)     # gave up -> let the camera sleep
+            log.warning("live: %s attempt %d/%d failed: %s", camera_id, attempt,
+                        LAUNCH_ATTEMPTS, last_err or "no playlist yet")
+            await self._kill_proc(camera_id)               # clean teardown of this attempt
+            if attempt < LAUNCH_ATTEMPTS and is_rtsp:
+                await self.source.wake(camera_id)          # one gentle re-assert, not a burst
+                await asyncio.sleep(RETRY_WAIT)
+        log.error("live: %s did not start (RTSP never opened): %s", camera_id, last_err)
+        await self.source.end_stream(camera_id)            # give up cleanly
         return False
 
     async def _kill_proc(self, camera_id: str) -> None:
-        """Stop a failed attempt's pipeline without telling the camera to stop streaming."""
+        """Clean up a failed attempt's pipeline without telling the camera to stop
+        streaming. Still a graceful SIGINT so any half-open RTSP is torn down."""
         st = self.streams.pop(camera_id, None)
         if st and st.alive():
-            try:
-                st.proc.terminate()
-                try:
-                    await asyncio.wait_for(st.proc.wait(), 3)
-                except asyncio.TimeoutError:
-                    st.proc.kill()
-                    await st.proc.wait()
-            except ProcessLookupError:
-                pass
+            await self._graceful_kill(st.proc)
         if st:
             shutil.rmtree(st.dir, ignore_errors=True)
+        self._last_stop[camera_id] = time.monotonic()
 
     async def stop(self, camera_id: str) -> None:
         async with self._lock(camera_id):
             await self._stop(camera_id)
 
+    async def _graceful_kill(self, proc) -> None:
+        """Stop gst-launch cleanly. SIGINT makes it send EOS + an RTSP TEARDOWN so
+        the camera frees the session (abrupt SIGKILL leaves it dangling and wedges
+        the camera); escalate only if it ignores us."""
+        if proc.returncode is not None:
+            return
+        for sig, grace in ((signal.SIGINT, TEARDOWN_GRACE), (signal.SIGTERM, 2.0)):
+            try:
+                proc.send_signal(sig)
+            except ProcessLookupError:
+                return
+            except AttributeError:
+                # No signal support (e.g. a test double): fall back to terminate.
+                try:
+                    proc.terminate()
+                except (ProcessLookupError, AttributeError):
+                    return
+            try:
+                await asyncio.wait_for(proc.wait(), grace)
+                return
+            except asyncio.TimeoutError:
+                continue
+        try:
+            proc.kill()
+            await proc.wait()
+        except ProcessLookupError:
+            pass
+
     async def _stop(self, camera_id: str) -> None:
         st = self.streams.pop(camera_id, None)
         if st and st.alive():
-            try:
-                st.proc.terminate()
-                try:
-                    await asyncio.wait_for(st.proc.wait(), 5)
-                except asyncio.TimeoutError:
-                    st.proc.kill()
-                    await st.proc.wait()
-            except ProcessLookupError:
-                pass
+            await self._graceful_kill(st.proc)
         if st:
             shutil.rmtree(st.dir, ignore_errors=True)
+        self._last_stop[camera_id] = time.monotonic()
         try:
             await self.source.end_stream(camera_id)
         except Exception:
