@@ -5,3 +5,7 @@ data/
 install.log
 .pytest_cache/
 models/*.onnx
+
+# Runtime config (per-device; may hold tokens) — never commit
+config.yaml
+config.yaml.bak
