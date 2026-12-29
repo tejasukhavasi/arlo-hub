@@ -68,6 +68,19 @@ ntfy:
   token: null
   attach_snapshot: true
 
+# Apple Home (HomeKit) bridge - fully local, no Arlo hub or cloud. Needs
+# HAP-python installed in the venv (pip install HAP-python). Pair by scanning
+# the pin in the Home app (+ -> Add Accessory -> More options). Phase one:
+# motion sensors + live view + arm/disarm; HomeKit Secure Video is not yet done.
+homekit:
+  enabled: false
+  pin: "031-45-154"       # format NNN-NN-NNN
+  bridge_name: Arlo Hub
+  cameras: true           # publish camera accessories (live view + snapshot)
+  motion_sensors: true    # a HomeKit motion sensor per camera
+  security_system: true   # arm/disarm accessory mapped to Home/Away/Disarmed
+  max_width: 1280
+
 # Per-camera settings, keyed by camera id (serial number for real cameras).
 cameras:
   front_door:

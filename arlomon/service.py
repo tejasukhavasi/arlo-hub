@@ -9,6 +9,7 @@ from pathlib import Path
 from .bus import Bus
 from .config import Config
 from .detection import Analyzer
+from .homekit import HomeKitBridge
 from .keepalive import KeepAlive
 from .live import LiveManager
 from .models import Camera, CameraEvent, EventKind, Mode, Severity, Signal
@@ -45,6 +46,7 @@ class Monitor:
             step=cfg.live.keepalive_step,
             grow_after=cfg.live.keepalive_grow_after,
         )
+        self.homekit = HomeKitBridge(cfg.homekit, self)
         self._busy: dict[str, asyncio.Lock] = {}
         self._tasks: list[asyncio.Task] = []
         self._inflight: set[asyncio.Task] = set()
@@ -59,6 +61,7 @@ class Monitor:
     def set_mode(self, mode: Mode) -> None:
         self.store.set_setting("mode", mode.value)
         self.bus.publish("live", {"type": "mode", "mode": mode.value})
+        self.homekit.on_mode(mode.value)
 
     # ---- lifecycle ---------------------------------------------------
     async def start(self) -> None:
@@ -68,10 +71,15 @@ class Monitor:
         self._tasks = [asyncio.create_task(self._health_loop()),
                        asyncio.create_task(self._retention_loop()),
                        asyncio.create_task(self._keepalive_loop())]
+        try:
+            self.homekit.start(asyncio.get_running_loop())
+        except Exception:
+            log.exception("homekit: failed to start bridge")
 
     async def stop(self) -> None:
         for t in self._tasks:
             t.cancel()
+        self.homekit.stop()
         if self.live:
             await self.live.shutdown()
         await self.source.stop()
@@ -170,7 +178,23 @@ class Monitor:
         for k in ("clip", "thumb"):
             event[f"{k}_url"] = f"/media/{event[k]}" if event.get(k) else None
         self.bus.publish("live", {"type": "event", "event": event})
+        if ev.kind in RECORD_KINDS:
+            self._homekit_motion(ev.camera_id)
         await self._emit_signal(signal, thumb)
+
+    def _homekit_motion(self, camera_id: str) -> None:
+        """Pulse the camera's HomeKit motion sensor (on now, off shortly after)."""
+        if not self.homekit.available:
+            return
+        self.homekit.on_motion(camera_id, True)
+
+        async def _reset():
+            await asyncio.sleep(max(10, self.cfg.clip_seconds))
+            self.homekit.on_motion(camera_id, False)
+
+        t = asyncio.create_task(_reset())
+        self._inflight.add(t)
+        t.add_done_callback(self._inflight.discard)
 
     async def _emit_signal(self, s: Signal, image: Path | None = None) -> None:
         if s.severity == Severity.INFO:

@@ -182,66 +182,104 @@ class LiveManager:
         st = self.streams.get(camera_id)
         if st and st.alive():
             st.last_used = time.monotonic()
-            data = await self._frame_from_segments(camera_id, wait_s=3.0)
+            data = await self._frame_from_hls(camera_id)
             if data:
                 return data
         if self.external_hls or not GST:
             return None
         async with self._lock(camera_id):
             st = self.streams.get(camera_id)
-            already = bool(st and st.alive())
-            if not already:
-                if st:
-                    await self._stop(camera_id)
-                if not await self._launch(camera_id):
-                    return None
+            if st and st.alive():
+                # A live stream is up; reuse it (can't open a 2nd RTSP client).
+                return await self._frame_from_hls(camera_id)
+            # Cold camera: prime it and grab one frame straight from RTSP - far
+            # more reliable than spinning up the whole HLS pipeline for a frame.
+            url = await self.source.stream_url(camera_id)
+            if not url or not url.startswith("rtsp"):
+                return None
             try:
-                return await self._frame_from_segments(camera_id, wait_s=6.0)
+                return await self._grab_rtsp_frame(url)
             finally:
-                if not already:
-                    await self._stop(camera_id)
+                await self.source.end_stream(camera_id)
 
-    async def _frame_from_segments(self, camera_id: str, wait_s: float = 2.0) -> bytes | None:
-        """Decode a single JPEG from the newest HLS segment on disk."""
-        out_dir = self.root / camera_id
-        deadline = time.monotonic() + wait_s
-        seg = None
-        while time.monotonic() < deadline:
-            segs = [p for p in out_dir.glob("*.ts") if p.exists()]
-            if segs:
-                seg = max(segs, key=lambda p: p.stat().st_mtime)
-                break
-            await asyncio.sleep(0.3)
-        if not seg:
-            return None
+    async def _run_frame(self, args: list[str], cwd: Path | None = None) -> bytes | None:
+        """Run an ffmpeg command that writes one JPEG to stdout; log on failure."""
         try:
             proc = await asyncio.create_subprocess_exec(
-                FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error",
-                "-sseof", "-1", "-i", str(seg), "-frames:v", "1", "-q:v", "3",
-                "-f", "image2", "-c:v", "mjpeg", "pipe:1",
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-            data, _ = await asyncio.wait_for(proc.communicate(), 10)
+                *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                cwd=str(cwd) if cwd else None)
+            data, err = await asyncio.wait_for(proc.communicate(), 12)
         except asyncio.TimeoutError:
             try:
                 proc.kill()
-            except ProcessLookupError:
+                await proc.wait()
+            except Exception:
                 pass
+            log.warning("snapshot: ffmpeg timed out")
             return None
-        except Exception:
+        except Exception as e:
+            log.warning("snapshot: ffmpeg could not launch: %s", e)
             return None
         if proc.returncode == 0 and data and len(data) > MIN_FRAME_BYTES:
             return data
-        # -sseof can fail on a tiny segment; retry from the start.
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error",
-                "-i", str(seg), "-frames:v", "1", "-q:v", "3",
-                "-f", "image2", "-c:v", "mjpeg", "pipe:1",
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-            data, _ = await asyncio.wait_for(proc.communicate(), 10)
-        except Exception:
+        log.warning("snapshot: ffmpeg rc=%s bytes=%d err=%s", proc.returncode,
+                    len(data or b""), (err or b"")[-200:].decode(errors="replace").strip())
+        return None
+
+    async def _frame_from_hls(self, camera_id: str, wait_s: float = 5.0) -> bytes | None:
+        """Decode one JPEG from the live HLS, via the playlist so a keyframe is
+        always included (a single 1s segment may contain none)."""
+        out_dir = self.root / camera_id
+        playlist = out_dir / PLAYLIST
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline:
+            if playlist.exists() and any(out_dir.glob("*.ts")):
+                break
+            await asyncio.sleep(0.3)
+        if not playlist.exists():
             return None
-        return data if proc.returncode == 0 and data and len(data) > MIN_FRAME_BYTES else None
+        # Read across the complete segments in the playlist (cwd=out_dir so the
+        # relative segment names resolve); ffmpeg finds a keyframe and emits one frame.
+        data = await self._run_frame(
+            [FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error",
+             "-allowed_extensions", "ALL", "-i", PLAYLIST,
+             "-frames:v", "1", "-q:v", "3", "-f", "image2", "-c:v", "mjpeg", "pipe:1"],
+            cwd=out_dir)
+        if data:
+            return data
+        # Fallback: the last COMPLETE segment named in the playlist (not the
+        # newest file on disk, which may still be being written).
+        seg = self._last_playlist_segment(out_dir)
+        if not seg:
+            return None
+        return await self._run_frame(
+            [FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error",
+             "-i", str(seg), "-frames:v", "1", "-q:v", "3",
+             "-f", "image2", "-c:v", "mjpeg", "pipe:1"])
+
+    def _last_playlist_segment(self, out_dir: Path) -> Path | None:
+        try:
+            lines = (out_dir / PLAYLIST).read_text().splitlines()
+        except OSError:
+            return None
+        segs = [ln.strip() for ln in lines if ln.strip().endswith(".ts")]
+        if not segs:
+            return None
+        p = out_dir / segs[-1]
+        return p if p.exists() else None
+
+    async def _grab_rtsp_frame(self, url: str) -> bytes | None:
+        """Grab a single JPEG straight from the camera's RTSP (cold path)."""
+        await asyncio.sleep(PREROLL_SECONDS)
+        for _ in range(3):
+            data = await self._run_frame(
+                [FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error",
+                 "-rtsp_transport", "tcp", "-i", url,
+                 "-frames:v", "1", "-q:v", "3", "-f", "image2", "-c:v", "mjpeg", "pipe:1"])
+            if data:
+                return data
+            await asyncio.sleep(RETRY_WAIT)
+        return None
 
     async def _launch(self, camera_id: str) -> bool:
         # Battery cameras take a moment to start serving RTSP after the wake, and

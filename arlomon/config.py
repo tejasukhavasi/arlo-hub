@@ -77,6 +77,19 @@ class NtfyConfig:
 
 
 @dataclass
+class HomeKitConfig:
+    enabled: bool = False                   # expose cameras to Apple Home via HAP
+    pin: str = "031-45-154"                 # pairing code shown in the app (format NNN-NN-NNN)
+    port: int = 51826                       # HAP TCP port
+    bridge_name: str = "Arlo Hub"           # name of the bridge in the Home app
+    cameras: bool = True                    # publish camera accessories (live view + snapshot)
+    motion_sensors: bool = True             # publish a motion sensor per camera
+    security_system: bool = True            # arm/disarm accessory mapped to Home/Away/Disarmed
+    max_width: int = 1280                   # cap streamed resolution (camera RTSP is ~1080p)
+    max_fps: int = 24
+
+
+@dataclass
 class Config:
     host: str = "0.0.0.0"
     port: int = 8080
@@ -93,6 +106,7 @@ class Config:
     ntfy: NtfyConfig = field(default_factory=NtfyConfig)
     live: LiveConfig = field(default_factory=LiveConfig)
     audio: AudioConfig = field(default_factory=AudioConfig)
+    homekit: HomeKitConfig = field(default_factory=HomeKitConfig)
     cameras: dict[str, CameraConfig] = field(default_factory=dict)
 
     def camera(self, camera_id: str) -> CameraConfig:
@@ -131,6 +145,7 @@ def load_config(path: str | Path | None) -> Config:
         ntfy=_build(NtfyConfig, raw.get("ntfy")),
         live=_build(LiveConfig, raw.get("live")),
         audio=_build(AudioConfig, raw.get("audio")),
+        homekit=_build(HomeKitConfig, raw.get("homekit")),
         cameras={cid: _build(CameraConfig, c) for cid, c in (raw.get("cameras") or {}).items()},
     )
     return cfg

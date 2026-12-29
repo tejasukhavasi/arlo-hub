@@ -5,3 +5,6 @@ numpy>=1.26
 opencv-python-headless>=4.9
 # Optional, for person/vehicle detection:
 # onnxruntime>=1.18            (or onnxruntime-openvino on an Intel mini PC)
+# Optional, for Apple Home (HomeKit) support (set homekit.enabled: true):
+#   pip install HAP-python   (imported as 'pyhap'; pulls in cryptography)
+# HAP-python>=4.9
