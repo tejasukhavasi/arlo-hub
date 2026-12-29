@@ -50,6 +50,21 @@ Status as of 2026-12-28. Grouped by priority. `[ ]` open, `[x]` done, `[~]` in p
   `nofail,x-systemd.device-timeout=10`; document the USB boot-order caveat
   (`pi/BOOT_ORDER_NOTES.md`); consider keeping only the boot SSD plugged in.
 
+## Bugs
+
+- [ ] **Snapshot tile doesn't persist / isn't shared across clients.** After taking a
+  snapshot, the camera thumbnail differs per client — one image on the phone, a
+  different one on the Mac — and it isn't preserved as *the* server-side thumbnail;
+  the update looks client-local. Likely cause: a manual snapshot updates only the
+  requesting client's in-memory `cam.snapshot_url` / `snapshot_ts` in `web/app.js`
+  and is **not broadcast over the live bus** to other clients (motion-alert thumbs
+  are broadcast via `{"type":"camera"}`, snapshots aren't), so other clients keep
+  showing whatever they last had until they re-fetch `/api/cameras`. Possible image
+  caching per client on `/media/snapshots/<id>.jpg` compounds it. Fix: make the
+  server the single source of truth — `service.snapshot` should publish a camera
+  update to all clients after saving, and confirm `/api/cameras` always returns the
+  freshest `snapshot_url`+`snapshot_ts` (cache-bust the URL). Reported 2026-12-28.
+
 ## Smaller fixes / polish
 
 - [ ] **Trim the snapshot camera-upload fallback.** Now that the HLS/RTSP path works,
