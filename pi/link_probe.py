@@ -138,11 +138,16 @@ def main() -> None:
     ap.add_argument("--iface", default="wlan0")
     ap.add_argument("--interval", type=float, default=10.0)
     ap.add_argument("--out", default=None)
+    ap.add_argument("--passive", action="store_true",
+                    help="read the station table only; never TCP-probe port 4000 "
+                         "(avoids keeping cameras awake - use for natural-sleep soak)")
     args = ap.parse_args()
 
     out = Path(args.out) if args.out else find_out_path()
     out.parent.mkdir(parents=True, exist_ok=True)
-    print(f"link_probe: iface={args.iface} interval={args.interval}s -> {out}", flush=True)
+    print(f"link_probe: iface={args.iface} interval={args.interval}s "
+          f"mode={'PASSIVE (no port-4000 probe)' if args.passive else 'active'} -> {out}",
+          flush=True)
     if "Station" not in sh("iw", "dev", args.iface, "station", "dump") and not sh(
             "iw", "dev", args.iface, "info"):
         print(f"!! '{args.iface}' has no station info - is this the AP interface, and "
@@ -157,7 +162,7 @@ def main() -> None:
             cams = []
             for mac, st in stations.items():
                 ip = macs.get(mac)
-                reach = tcp_open(ip, CMD_PORT) if ip else None
+                reach = None if args.passive else (tcp_open(ip, CMD_PORT) if ip else None)
                 rec = {"mac": mac, "ip": ip, "associated": True,
                        "inactive_ms": st.get("inactive_ms"),
                        "signal_dbm": st.get("signal_dbm"),
