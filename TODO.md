@@ -26,6 +26,24 @@ Status as of 2026-12-28. Priority: **P1 = high**, **P2 = low**.
   RTSP or the Home app shows the same failure. Sub-tasks: pairing/accessory setup →
   motion sensors → arm/disarm → live view → HKSV.
 
+- [ ] **(Feature) Autonomous deploy + validation cycle — "self-shepherding".** Let
+  Claude run the full push → deploy → validate → fix / roll-back → report loop on
+  the Pi with no human. Architecture: **deterministic rails always-on** (git-pull
+  deploy, `validate.py` smoke suite = service up + gentle live/snapshot + log scan,
+  and **auto-rollback** on failed validation) **+ Claude Code running on the Pi**,
+  invoked only on an anomaly to diagnose/fix with judgment, re-validate, commit+push,
+  and report. GitHub is the control plane (this chat pushes; the Pi deploys itself;
+  status returns via a committed `ops/status.json` + ntfy) — needed because the
+  cloud workspace can't reach the Pi directly; only GitHub is shared. Guardrails:
+  allowed-tools limited to the arlomon app + git + probes (never AP/base/system/
+  network config), auto-rollback, a `PAUSE` kill-switch file, cost caps (Claude only
+  on anomaly, cheap model), every autonomous action reported for audit; physical
+  fixes (power-cycle a wedged camera) reported, never automated. One-time setup:
+  Node + Claude Code CLI on the Pi + auth, then a `CLAUDE.md` playbook + scripts +
+  systemd timer (Claude writes/pushes those). Build order: rails first
+  (deploy/validate/rollback/status contract), then the on-Pi operator. **Absorbs the
+  old "self-healing agent" item.**
+
 ## P2 — lower priority
 
 ### Streaming / wedge reliability
@@ -62,11 +80,6 @@ Status as of 2026-12-28. Priority: **P1 = high**, **P2 = low**.
   fixed it. Harden: mount the recordings drive by UUID with
   `nofail,x-systemd.device-timeout=10`; document the USB boot-order caveat
   (`pi/BOOT_ORDER_NOTES.md`); consider keeping only the boot SSD plugged in.
-
-### Features (pinned)
-- [ ] **Self-healing agent on the Pi** (long-pinned). Claude CLI (Sonnet, low cost)
-  periodically checks the service, applies safe fixes, and pushes reliable commits
-  to GitHub. Define guardrails (what it may change, how it validates, push policy).
 
 ### Smaller fixes / polish
 - [ ] **Trim the snapshot camera-upload fallback.** Now that the HLS/RTSP path works,
