@@ -189,18 +189,20 @@ class LiveManager:
             return None
         async with self._lock(camera_id):
             st = self.streams.get(camera_id)
-            if st and st.alive():
-                # A live stream is up; reuse it (can't open a 2nd RTSP client).
-                return await self._frame_from_hls(camera_id)
-            # Cold camera: prime it and grab one frame straight from RTSP - far
-            # more reliable than spinning up the whole HLS pipeline for a frame.
-            url = await self.source.stream_url(camera_id)
-            if not url or not url.startswith("rtsp"):
-                return None
+            already = bool(st and st.alive())
+            if not already:
+                # Cold camera: bring the stream up with the full live pipeline
+                # (its ~15s keep-primed retry reliably opens RTSP, unlike a quick
+                # direct grab), then pull a frame from the playlist, then stop.
+                if st:
+                    await self._stop(camera_id)
+                if not await self._launch(camera_id):
+                    return None
             try:
-                return await self._grab_rtsp_frame(url)
+                return await self._frame_from_hls(camera_id)
             finally:
-                await self.source.end_stream(camera_id)
+                if not already:
+                    await self._stop(camera_id)
 
     async def _run_frame(self, args: list[str], cwd: Path | None = None) -> bytes | None:
         """Run an ffmpeg command that writes one JPEG to stdout; log on failure."""
@@ -267,19 +269,6 @@ class LiveManager:
             return None
         p = out_dir / segs[-1]
         return p if p.exists() else None
-
-    async def _grab_rtsp_frame(self, url: str) -> bytes | None:
-        """Grab a single JPEG straight from the camera's RTSP (cold path)."""
-        await asyncio.sleep(PREROLL_SECONDS)
-        for _ in range(3):
-            data = await self._run_frame(
-                [FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error",
-                 "-rtsp_transport", "tcp", "-i", url,
-                 "-frames:v", "1", "-q:v", "3", "-f", "image2", "-c:v", "mjpeg", "pipe:1"])
-            if data:
-                return data
-            await asyncio.sleep(RETRY_WAIT)
-        return None
 
     async def _launch(self, camera_id: str) -> bool:
         # Battery cameras take a moment to start serving RTSP after the wake, and
