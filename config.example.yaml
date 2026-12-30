@@ -73,10 +73,13 @@ ntfy:
 # the pin in the Home app (+ -> Add Accessory -> More options). Phase one:
 # motion sensors + live view + arm/disarm; HomeKit Secure Video is not yet done.
 homekit:
-  enabled: false
-  pin: "031-45-154"       # format NNN-NN-NNN
+  enabled: false          # needs HAP-python: pip install -r requirements-homekit.txt
+  pin: "031-45-154"       # format NNN-NN-NNN (baked into data/homekit.state on first run)
   bridge_name: Arlo Hub
-  cameras: true           # publish camera accessories (live view + snapshot)
+  # Start with the reliable accessories. Camera live view depends on RTSP
+  # streaming (a P2 reliability item) and competes for the camera's single RTSP
+  # client, so enable it only after motion + arm/disarm are confirmed working.
+  cameras: false          # publish camera accessories (live view + snapshot)
   motion_sensors: true    # a HomeKit motion sensor per camera
   security_system: true   # arm/disarm accessory mapped to Home/Away/Disarmed
   max_width: 1280

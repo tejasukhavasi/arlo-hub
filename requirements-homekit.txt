@@ -1,0 +1,4 @@
+# Optional dependency for Apple Home (HomeKit) support.
+#   .venv/bin/pip install -r requirements-homekit.txt
+# Pulls in cryptography + zeroconf; aarch64 wheels exist, so no build on a Pi 5.
+HAP-python>=4.9

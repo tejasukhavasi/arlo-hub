@@ -219,7 +219,15 @@ class HomeKitBridge:
             return
         self._caller = _Call(loop, self.svc)
         state_file = str(self.svc.store.data_dir / "homekit.state")
-        self.driver = AccessoryDriver(port=self.cfg.port, persist_file=state_file)
+        addr = self._local_ip()
+        # Pass the pincode explicitly (else pyhap generates a random one and the
+        # logged PIN won't pair), and advertise on the home-LAN address so a
+        # multi-homed Pi (camera AP + LAN) is discoverable from the iPhone.
+        # Note: the pincode is baked into homekit.state on first run; to change
+        # it later, delete that file and re-pair.
+        self.driver = AccessoryDriver(address=addr, port=self.cfg.port,
+                                      persist_file=state_file,
+                                      pincode=self.cfg.pin.encode())
         bridge = Bridge(self.driver, self.cfg.bridge_name)
 
         cams = self.svc.store.list_cameras()
@@ -244,7 +252,7 @@ class HomeKitBridge:
                         },
                         "audio": {"codecs": [{"type": "OPUS", "samplerate": 24}]},
                         "srtp": True,
-                        "address": self._local_ip(),
+                        "address": addr,
                         "start_stream_cmd": _stream_cmd("rtsp://127.0.0.1/placeholder"),
                     }
                     acc = ArloHapCamera(options, self.driver, name, cam.id, self._caller)
