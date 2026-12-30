@@ -10,19 +10,13 @@ Status as of 2026-12-29. Priority: **P1 = high**, **P2 = low**.
   arm/disarm is bidirectional with arlomon's mode. Setup/validation in
   `docs/homekit.md`. (Fixes shipped: pincode passed to the HAP driver, advertise on
   the home-LAN IP, `requirements-homekit.txt`.)
-  - [ ] **Camera live view — blocked on a pyhap options bug.** With `cameras: true`,
-    every camera accessory fails to construct: `pyhap/camera.py
-    get_supported_video_stream_config → tlv.encode → TypeError: object of type 'int'
-    has no len()`. The `options` dict built in `homekit.py start()` (video codec
-    profiles/levels + `_resolutions(...)`) doesn't match pyhap 4.x's expected schema.
-    Caught per-camera, so the bridge + motion + security still start (just no camera
-    tiles, + 3 startup tracebacks). Fix needs: match pyhap's real camera options
-    schema (verify against HAP-python's camera example), and confirm whether a HomeKit
-    camera must be a **standalone/unbridged** accessory rather than added to the
-    bridge. NOTE: earlier "can't be bridged" claim was unverified — construction fails
-    before that matters. Also still gated by RTSP streaming reliability (P2).
+  - [x] **Camera live view — working on real hardware (2026-12-29)**, with cameras
+    added to the bridge (no standalone accessory needed). The construction crash was
+    codec profiles/levels passed as ints instead of pyhap's byte constants. HomeKit
+    reads arlomon's shared live HLS, so it never opens a second RTSP client. Video
+    only; tiles show the last saved snapshot. Still subject to RTSP streaming
+    reliability (P2).
   - [ ] HomeKit Secure Video (HKSV) — later.
-  - Meanwhile keep `homekit.cameras: false` to avoid the startup tracebacks.
 
 - [ ] **(Feature) Autonomous deploy + validation cycle — "self-shepherding".** Let
   Claude run the full push → deploy → validate → fix / roll-back → report loop on
