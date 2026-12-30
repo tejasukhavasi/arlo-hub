@@ -1,7 +1,13 @@
+import asyncio
 from types import SimpleNamespace
+
+import pytest
 
 from arlomon import homekit as hk
 from arlomon.config import HomeKitConfig
+
+if hk.HAP_AVAILABLE:
+    from pyhap.loader import get_loader
 
 
 def test_module_imports_without_pyhap():
@@ -102,3 +108,147 @@ def test_start_passes_configured_pincode_and_lan_address(monkeypatch, tmp_path):
     assert captured["pincode"] == b"031-45-154"
     assert captured["address"] == "192.168.1.50"
     assert captured["port"] == 51826
+
+
+# ---- against the real pyhap (skipped where the optional dep is missing) ------
+needs_hap = pytest.mark.skipif(not hk.HAP_AVAILABLE, reason="HAP-python not installed")
+
+
+class FakeProc:
+    def __init__(self):
+        self.returncode = None
+        self.pid = 1
+        self.terminated = False
+        self._done = asyncio.Event()
+
+    def terminate(self):
+        self.terminated = True
+        self.returncode = 0
+        self._done.set()
+
+    async def wait(self):
+        await self._done.wait()
+
+    async def communicate(self):
+        await self.wait()
+        return b"", b""
+
+
+class FakeCaller:
+    def __init__(self, src="/tmp/live/c1/index.m3u8"):
+        self.src = src
+        self.gate = None
+
+    async def live_input(self, camera_id):
+        if self.gate:
+            await self.gate.wait()
+        return self.src
+
+    def touch(self, camera_id):
+        return True
+
+
+CONFIG = {"address": "192.168.1.9", "v_port": 5000, "v_srtp_key": "a2V5", "v_ssrc": 7,
+          "v_payload_type": b"\x63", "v_max_bitrate": 299, "fps": 24,
+          "width": 1280, "height": 720}
+
+
+def hap_camera(caller):
+    options = {"video": hk._video_options(1280, 24),
+               "audio": {"codecs": [{"type": "OPUS", "samplerate": 24}]},
+               "srtp": True, "address": "192.168.1.50"}
+    driver = SimpleNamespace(loader=get_loader(), add_job=lambda *a: None)
+    cam = hk.ArloHapCamera(options, driver, "Front", "c1", caller)
+    session = {"id": "s1", "stream_idx": 0}
+    cam.sessions["s1"] = session
+    return cam, session
+
+
+def spawn_recorder(monkeypatch):
+    calls = []
+
+    async def spawn(*cmd, **kw):
+        calls.append((cmd, FakeProc()))
+        return calls[-1][1]
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    return calls
+
+
+@needs_hap
+def test_camera_accessory_builds_with_real_pyhap():
+    """Regression: int profiles/levels made every camera fail to construct, so
+    Apple Home only ever saw the motion sensors."""
+    cam, _ = hap_camera(FakeCaller())
+    assert cam.get_service("CameraRTPStreamManagement") is not None
+
+
+@needs_hap
+def test_stream_start_and_stop_own_the_ffmpeg_process(monkeypatch):
+    calls = spawn_recorder(monkeypatch)
+
+    async def go():
+        cam, session = hap_camera(FakeCaller())
+        assert await cam.start_stream(session, dict(CONFIG)) is True
+        cmd, proc = calls[0]
+        assert cmd[cmd.index("-payload_type") + 1] == "99"
+        assert cmd[cmd.index("-i") + 1] == "/tmp/live/c1/index.m3u8"
+        assert await cam.reconfigure_stream(session, dict(CONFIG)) is True
+        assert len(calls) == 1
+        await cam.stop_stream(session)
+        assert proc.terminated
+
+    asyncio.run(go())
+
+
+@needs_hap
+def test_closing_the_tile_while_camera_wakes_starts_nothing(monkeypatch):
+    calls = spawn_recorder(monkeypatch)
+
+    async def go():
+        caller = FakeCaller()
+        caller.gate = asyncio.Event()
+        cam, session = hap_camera(caller)
+        start = asyncio.create_task(cam.start_stream(session, dict(CONFIG)))
+        await asyncio.sleep(0)
+        await cam.stop_stream(session)
+        cam.sessions.pop("s1")
+        caller.gate.set()
+        assert await start is False
+        assert calls == []
+        assert "s1" in cam.sessions     # pyhap deletes it after a failed start
+
+    asyncio.run(go())
+
+
+def test_snapshot_never_starts_a_stream(tmp_path):
+    (tmp_path / "c1.jpg").write_bytes(b"jpeg")
+    # No snapshot_frame/ensure on the fake: calling either would raise.
+    live = SimpleNamespace(external_hls=None, is_active=lambda cid: False)
+    store = SimpleNamespace(media_dir=tmp_path, snapshot_rel=lambda cid: "c1.jpg")
+    caller = hk._Call(None, SimpleNamespace(live=live, store=store))
+    assert asyncio.run(caller._snapshot("c1")) == b"jpeg"
+
+
+def test_cameras_are_added_after_existing_accessories(monkeypatch, tmp_path):
+    """Accessory ids follow add order; cameras must not renumber the sensors."""
+    added = []
+    bridge_cls = lambda d, n: SimpleNamespace(add_accessory=added.append)  # noqa: E731
+    driver = SimpleNamespace(add_accessory=lambda accessory: None, start=lambda: None,
+                             stop=lambda: None)
+    monkeypatch.setattr(hk, "HAP_AVAILABLE", True)
+    monkeypatch.setattr(hk, "AccessoryDriver", lambda **kw: driver)
+    monkeypatch.setattr(hk, "Bridge", bridge_cls)
+    monkeypatch.setattr(hk, "_video_options", lambda w, f: {})
+    monkeypatch.setattr(hk, "MotionAccessory", lambda d, n, cid: f"motion-{cid}", raising=False)
+    monkeypatch.setattr(hk, "ArloHapCamera", lambda o, d, n, cid, c: f"camera-{cid}",
+                        raising=False)
+    monkeypatch.setattr(hk, "SecuritySystem",
+                        lambda d, n, c: SimpleNamespace(set_mode=lambda m: None), raising=False)
+    monkeypatch.setattr(hk.HomeKitBridge, "_local_ip", lambda self: "192.168.1.50")
+    cams = [SimpleNamespace(id=i, name=i) for i in ("a", "b")]
+    svc = SimpleNamespace(store=SimpleNamespace(data_dir=tmp_path, list_cameras=lambda: cams),
+                          mode=SimpleNamespace(value="away"))
+    hk.HomeKitBridge(HomeKitConfig(enabled=True), svc).start(loop=None)
+    assert added[:2] == ["motion-a", "motion-b"]
+    assert added[3:] == ["camera-a", "camera-b"]

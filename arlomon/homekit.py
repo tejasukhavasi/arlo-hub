@@ -5,9 +5,8 @@ subscription - using HAP-python (the `pyhap` package, Apple's published HAP
 protocol). It publishes, per camera:
 
   * a **motion sensor** driven by arlomon's own motion detection, and
-  * a **camera accessory** (snapshot + live view) whose RTSP is primed through
-    arlomon's base-station commands before streaming (our cameras don't serve
-    RTSP until told to), and
+  * a **camera accessory** (last still + live view) fed from arlomon's own live
+    pipeline, so HomeKit never opens a second connection to the camera, and
 
 optionally a single **security-system** accessory mapped to Home/Away/Disarmed.
 
@@ -35,7 +34,11 @@ log = logging.getLogger(__name__)
 try:
     from pyhap.accessory import Accessory, Bridge
     from pyhap.accessory_driver import AccessoryDriver
-    from pyhap.camera import Camera as HapCamera
+    from pyhap.camera import (
+        VIDEO_CODEC_PARAM_LEVEL_TYPES,
+        VIDEO_CODEC_PARAM_PROFILE_ID_TYPES,
+        Camera as HapCamera,
+    )
     from pyhap.const import CATEGORY_SENSOR, CATEGORY_ALARM_SYSTEM
     HAP_AVAILABLE = True
 except Exception:  # pragma: no cover - optional dependency
@@ -61,17 +64,31 @@ def _resolutions(max_width: int, max_fps: int) -> list[list[int]]:
     return out or [[640, 360, 15]]
 
 
-def _stream_cmd(rtsp_url: str) -> str:
-    """ffmpeg template: pull the (already-primed) camera RTSP, emit SRTP to HomeKit.
+def _video_options(max_width: int, max_fps: int) -> dict[str, Any]:
+    """Supported-video options. pyhap TLV-encodes profile/level, so they must be
+    its single-byte constants - plain ints raise and the camera is never added."""
+    return {
+        "codec": {
+            "profiles": list(VIDEO_CODEC_PARAM_PROFILE_ID_TYPES.values()),
+            "levels": list(VIDEO_CODEC_PARAM_LEVEL_TYPES.values()),
+        },
+        "resolutions": _resolutions(max_width, max_fps),
+    }
 
-    `{...}` placeholders are filled by pyhap from the negotiated session. Audio
-    is omitted for phase one (video-only), which HomeKit accepts.
+
+def _stream_cmd(input_url: str) -> str:
+    """ffmpeg template: read the live HLS playlist, emit SRTP to HomeKit.
+
+    The input is arlomon's own HLS, never the camera: LiveManager stays the only
+    client of the camera's single RTSP slot. `{...}` placeholders are filled by
+    pyhap from the negotiated session. Video only, which HomeKit accepts.
     """
     return (
         "ffmpeg -nostdin -hide_banner -loglevel error "
-        "-rtsp_transport tcp -i " + rtsp_url + " -an -sn -dn "
-        "-map 0:v -c:v libx264 -pix_fmt yuv420p -profile:v high -preset ultrafast "
-        "-tune zerolatency -r {fps} -vf scale={width}:{height} "
+        "-re -allowed_extensions ALL -live_start_index -2 -i " + input_url + " "
+        "-map 0:v:0 -an -sn -dn -c:v libx264 -pix_fmt yuv420p -profile:v high "
+        "-preset ultrafast -tune zerolatency -r {fps} -vf scale={width}:{height} "
+        "-force_key_frames expr:gte(t,n_forced*2) "
         "-b:v {v_max_bitrate}k -maxrate {v_max_bitrate}k -bufsize {v_max_bitrate}k "
         "-payload_type {v_payload_type} -ssrc {v_ssrc} -f rtp "
         "-srtp_out_suite AES_CM_128_HMAC_SHA1_80 -srtp_out_params {v_srtp_key} "
@@ -94,16 +111,42 @@ class _Call:
             log.warning("homekit: async call failed: %s", e)
             return None
 
-    def prime(self, camera_id: str) -> Optional[str]:
-        return self.run(self.svc.source.stream_url(camera_id))
+    async def live_input(self, camera_id: str) -> Optional[str]:
+        """Start (or join) the shared live stream; return what ffmpeg should read.
+        Awaited on the HAP loop, runs on arlomon's."""
+        fut = asyncio.run_coroutine_threadsafe(self._live_input(camera_id), self.loop)
+        return await asyncio.wrap_future(fut)
 
-    def end_stream(self, camera_id: str) -> None:
-        self.run(self.svc.source.end_stream(camera_id), timeout=8.0)
+    async def _live_input(self, camera_id: str) -> Optional[str]:
+        live = self.svc.live
+        # Don't hammer a camera that is in deep sleep (same guard as the web UI).
+        if not live or await self.svc.source.reachable(camera_id) is False:
+            return None
+        info = await live.ensure(camera_id)
+        if not info:
+            return None
+        if info.get("external"):
+            return info["hls"]
+        return str(live.streams[camera_id].playlist.resolve())
+
+    def touch(self, camera_id: str) -> bool:
+        return bool(self.svc.live and self.svc.live.touch(camera_id))
 
     def snapshot(self, camera_id: str) -> Optional[bytes]:
-        if self.svc.live:
-            return self.run(self.svc.live.snapshot_frame(camera_id), timeout=25.0)
-        return None
+        # Under pyhap's 9s response timeout.
+        return self.run(self._snapshot(camera_id), timeout=8.0)
+
+    async def _snapshot(self, camera_id: str) -> Optional[bytes]:
+        """A still that never wakes the camera. The Home app re-requests tiles
+        every few seconds while open; starting a stream for each would churn the
+        camera into the RTSP wedge."""
+        live = self.svc.live
+        if live and not live.external_hls and live.is_active(camera_id):
+            data = await live._frame_from_hls(camera_id, wait_s=1.0)
+            if data:
+                return data
+        rel = self.svc.store.snapshot_rel(camera_id)
+        return (self.svc.store.media_dir / rel).read_bytes() if rel else None
 
     def set_mode(self, mode_str: str) -> None:
         from .models import Mode
@@ -131,7 +174,11 @@ if HAP_AVAILABLE:
                 pass
 
     class ArloHapCamera(HapCamera):
-        """A HomeKit camera that primes the Arlo camera before streaming."""
+        """A HomeKit camera fed from arlomon's shared live stream.
+
+        pyhap awaits the stream hooks on its own event loop, so they must be
+        coroutines and must await super().
+        """
 
         def __init__(self, options, driver, name, camera_id, caller: _Call):
             super().__init__(options, driver, name)
@@ -139,34 +186,67 @@ if HAP_AVAILABLE:
             self.caller = caller
 
         def get_snapshot(self, image_size):  # noqa: D401 - pyhap hook
-            data = self.caller.snapshot(self.camera_id)
-            if data:
-                return data
-            # 1x1 transparent JPEG fallback so the Home app doesn't error out.
-            return bytes.fromhex(
-                "ffd8ffe000104a46494600010100000100010000ffdb00430008060607"
-                "06050807070809090a0c140d0c0b0b0c1912130f141d1a1f1e1d1a1c1c20"
-                "242e2720222c231c1c2837292c30313434341f27393d38323c2e33343"
-                "2ffc0000b080001000101011100ffc4001f0000010501010101010100"
-                "0000000000000000010203040506070809000affda0008010100003f00"
-                "d2ffd9")
+            # Falls back to pyhap's stock image if we have never taken a still.
+            return self.caller.snapshot(self.camera_id) or super().get_snapshot(image_size)
 
-        def start_stream(self, session_info, stream_config):  # pyhap hook
-            # Prime the camera (quality + UserStreamActive) so its RTSP comes up.
-            rtsp = self.caller.prime(self.camera_id)
-            if not rtsp:
-                log.warning("homekit: %s unreachable; cannot start HomeKit stream",
-                            self.camera_id)
-                return False
-            # Rebuild the ffmpeg command with this camera's (now live) RTSP URL.
-            self.start_stream_cmd = _stream_cmd(rtsp)
-            return super().start_stream(session_info, stream_config)
-
-        def stop_stream(self, session_info):  # pyhap hook
+        async def start_stream(self, session_info, stream_config):  # pyhap hook
             try:
-                super().stop_stream(session_info)
-            finally:
-                self.caller.end_stream(self.camera_id)
+                src = await self.caller.live_input(self.camera_id)
+            except Exception:
+                log.exception("homekit: live start failed for %s", self.camera_id)
+                src = None
+            if not src:
+                log.warning("homekit: %s unavailable; cannot start HomeKit stream",
+                            self.camera_id)
+            if not src or session_info.get("stopped"):
+                return self._abandon(session_info)
+            config = dict(stream_config)
+            pt = config.get("v_payload_type")
+            if isinstance(pt, bytes):       # raw TLV byte; ffmpeg needs a number
+                config["v_payload_type"] = pt[0]
+            self.start_stream_cmd = _stream_cmd(src)
+            if not await super().start_stream(session_info, config):
+                return self._abandon(session_info)
+            if session_info.get("stopped"):  # closed while ffmpeg was spawning
+                await super().stop_stream(session_info)
+                return self._abandon(session_info)
+            session_info["watch"] = asyncio.create_task(self._watch(session_info["process"]))
+            return True
+
+        def _abandon(self, session_info) -> bool:
+            # The user can close the tile while the camera is still waking, which
+            # drops the session; pyhap deletes it again after a failed start.
+            self.sessions.setdefault(session_info["id"], session_info)
+            return False
+
+        async def _watch(self, process) -> None:
+            """Hold the live stream open while HomeKit is watching. Once we stop
+            touching it, LiveManager's idle reaper does the clean teardown (and
+            leaves it up if a browser is watching too)."""
+            while process.returncode is None:
+                if not self.caller.touch(self.camera_id):
+                    log.info("homekit: live stream for %s ended", self.camera_id)
+                    process.terminate()
+                    return
+                try:
+                    await asyncio.wait_for(process.wait(), 5)
+                except asyncio.TimeoutError:
+                    pass
+            err = (await process.stderr.read())[-400:].decode(errors="replace").strip()
+            log.warning("homekit: ffmpeg for %s exited rc=%s: %s",
+                        self.camera_id, process.returncode, err)
+
+        async def reconfigure_stream(self, session_info, stream_config):  # pyhap hook
+            # pyhap's default starts a second ffmpeg and then reports failure.
+            # Keep the running stream; HomeKit scales it.
+            return True
+
+        async def stop_stream(self, session_info):  # pyhap hook
+            session_info["stopped"] = True
+            watch = session_info.pop("watch", None)
+            if watch:
+                watch.cancel()
+            await super().stop_stream(session_info)
 
     class SecuritySystem(Accessory):
         category = CATEGORY_ALARM_SYSTEM
@@ -240,25 +320,6 @@ class HomeKitBridge:
                     bridge.add_accessory(acc)
                 except Exception:
                     log.exception("homekit: failed to add motion sensor for %s", cam.id)
-            if self.cfg.cameras:
-                try:
-                    options = {
-                        "video": {
-                            "codec": {
-                                "profiles": [0, 1, 2],   # baseline, main, high
-                                "levels": [0, 1, 2],     # 3.1, 3.2, 4.0
-                            },
-                            "resolutions": _resolutions(self.cfg.max_width, self.cfg.max_fps),
-                        },
-                        "audio": {"codecs": [{"type": "OPUS", "samplerate": 24}]},
-                        "srtp": True,
-                        "address": addr,
-                        "start_stream_cmd": _stream_cmd("rtsp://127.0.0.1/placeholder"),
-                    }
-                    acc = ArloHapCamera(options, self.driver, name, cam.id, self._caller)
-                    bridge.add_accessory(acc)
-                except Exception:
-                    log.exception("homekit: failed to add camera accessory for %s", cam.id)
 
         if self.cfg.security_system:
             try:
@@ -267,6 +328,23 @@ class HomeKitBridge:
                 bridge.add_accessory(self._security)
             except Exception:
                 log.exception("homekit: failed to add security-system accessory")
+
+        # Cameras go last: pyhap numbers accessories in the order they are added,
+        # and HomeKit identifies them by that number. Adding cameras must not
+        # renumber the sensors of an already-paired home.
+        if self.cfg.cameras:
+            for cam in cams:
+                try:
+                    options = {
+                        "video": _video_options(self.cfg.max_width, self.cfg.max_fps),
+                        "audio": {"codecs": [{"type": "OPUS", "samplerate": 24}]},
+                        "srtp": True,
+                        "address": addr,
+                    }
+                    bridge.add_accessory(ArloHapCamera(
+                        options, self.driver, cam.name or cam.id, cam.id, self._caller))
+                except Exception:
+                    log.exception("homekit: failed to add camera accessory for %s", cam.id)
 
         self.driver.add_accessory(accessory=bridge)
         self._thread = threading.Thread(target=self.driver.start, daemon=True, name="homekit")

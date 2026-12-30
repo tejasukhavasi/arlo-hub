@@ -162,6 +162,14 @@ class LiveManager:
         st = self.streams.get(camera_id)
         return bool(st and st.alive())
 
+    def touch(self, camera_id: str) -> bool:
+        """Mark a running stream as still watched; False if it has ended."""
+        st = self.streams.get(camera_id)
+        if not (st and st.alive()):
+            return False
+        st.last_used = time.monotonic()
+        return True
+
     async def _cooldown(self, camera_id: str) -> None:
         """Wait out the cooldown since this camera's last teardown, so we never
         slam its RTSP daemon right after a stop."""

@@ -62,10 +62,14 @@ pair again.
 
 ## Caveat: camera live view
 
-HomeKit live view opens the camera's **single** RTSP client via `ffmpeg`→SRTP, and
-competes with arlomon's own live/snapshot/recorder for it. Heavy stream churn is
-what wedges a camera (power-cycle to recover), so enable `cameras: true` only after
-the rest works, and expect to iterate. HomeKit Secure Video (HKSV) is a later phase.
+HomeKit live view shares arlomon's own live pipeline (the camera's **single** RTSP
+client), so it adds a few seconds of latency and the first frame takes roughly
+5-10s while the camera wakes. A stream ends after the configured live maximum. It
+is video-only. HomeKit Secure Video (HKSV) is a later phase.
+
+Camera tiles show arlomon's **last saved snapshot**, not a fresh one: the Home app
+polls tiles every few seconds, and waking a battery camera each time would drain
+and eventually wedge it. Take a snapshot in arlomon to refresh the tile.
 
 ## Network notes
 
