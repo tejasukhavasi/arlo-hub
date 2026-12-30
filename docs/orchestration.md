@@ -140,5 +140,6 @@ Being explicit: full autonomy is achievable for the **service** layer, partial f
 - `deploy/arlomon.service` — supervision + restart circuit breaker.
 - `deploy/healer.service` — runs the healer; installed/enabled by
   `deploy/install-services.sh`.
-- *(planned)* `ops/validate.py` (smoke suite), `ops/status.json` (status contract),
-  `CLAUDE.md` playbook for the on-Pi operator.
+- `CLAUDE.md` — the on-Pi operator playbook (standing brief + action allowlist;
+  triage-and-propose by default).
+- *(planned)* `ops/validate.py` (smoke suite), `ops/status.json` (status contract).

@@ -71,9 +71,6 @@ Status as of 2026-12-29. Priority: **P1 = high**, **P2 = low**.
   UserStreamActive — worth probing).
 
 ### Operational / infra
-- [ ] **Recover AB0AD** (serial A6P10773AB0AD) — manual. Its RTSP daemon is wedged
-  (ACKs commands, refuses 554 for everything). Needs a **power cycle** (unplug/replug
-  charger or reseat battery); software cannot recover it.
 - [ ] **Boot resilience after power loss.** First real cold-boot (2026-12-28) failed:
   two USB drives + an Ethernet-port change left it off the network; a warm reboot
   fixed it. Harden: mount the recordings drive by UUID with
@@ -111,6 +108,13 @@ Status as of 2026-12-29. Priority: **P1 = high**, **P2 = low**.
   `pi/stream_probe.py` (can a camera open 554?), `find-pi.sh` (locate the Pi on LAN).
 - [x] Copied recordings off the old pen drive onto the boot SSD.
 - [x] Direct GitHub push from Claude (GitHub App installed); bundle workflow retired.
+- [x] Pi is now a **git checkout** (public repo, anonymous HTTPS pull); deploy =
+  `git pull` + restart. Committed the +x bit on deploy/pi scripts so `chmod +x`
+  no longer dirties the tree and blocks pulls.
+- [x] **Recovered AB0AD** (serial A6P10773AB0AD) via manual power cycle — back
+  online, charging, reachable (2026-12-29).
+- [x] **Operator playbook `CLAUDE.md`** — standing brief + action allowlist for the
+  on-Pi Claude (triage-and-propose by default; kill switch; validation gate).
 
 ## Key facts / gotchas (reference)
 
