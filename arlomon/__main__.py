@@ -10,6 +10,10 @@ from .api import create_app
 from .config import load_config
 from .logs import setup_logging
 
+# An open browser tab holds /api/live forever, so waiting for connections to
+# close without a limit ends in systemd's SIGKILL and skips camera teardown.
+SHUTDOWN_GRACE_SECONDS = 5
+
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Local Arlo security monitor")
@@ -22,7 +26,8 @@ def main() -> None:
         logging.getLogger(__name__).info("logging to %s", logfile)
     app = create_app(cfg)
     # log_config=None: let our root handlers (file + ring buffer) capture uvicorn too.
-    uvicorn.run(app, host=cfg.host, port=cfg.port, log_level=args.log_level, log_config=None)
+    uvicorn.run(app, host=cfg.host, port=cfg.port, log_level=args.log_level, log_config=None,
+                timeout_graceful_shutdown=SHUTDOWN_GRACE_SECONDS)
 
 
 if __name__ == "__main__":
