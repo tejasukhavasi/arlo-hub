@@ -75,11 +75,11 @@ Status as of 2026-12-29. Priority: **P1 = high**, **P2 = low**.
   attempts, SIGINT clean teardown, cooldown). Hypothesis: the old thrash (8-retry
   bursts + SIGKILL) was wedging cameras. Only real-world use over days confirms it.
   Watch `/api/logs` for `live:/snapshot: ffmpeg` failures and "RTSP never opened".
-- [ ] **Serialize the motion recorder with live/snapshot.** The recorder opens RTSP
-  independently, so a motion event during a live view can still collide on the
-  camera's single stream. Groundwork is in (`LiveManager.camera_lock()` /
-  `is_active()`); wrap `service._handle`'s record path in the per-camera lock, and
-  skip/reuse when a live stream is already active.
+- [~] **Serialize the motion recorder with live/snapshot.** Recordings now start or
+  join the shared live stream (`LiveManager.acquire()` / `release()`) and save the clip
+  from its HLS, so a camera only ever sees one RTSP client. Needs validation on real
+  cameras: before this, about half of motion recordings (172 failed vs 166 full clips,
+  2026-12-20 to 12-29) got no video, mostly with no live view involved. Compare after.
 - [ ] **Characterize natural deep-sleep** (shelved experiment). Run
   `pi/link_probe.py --passive` for a long soak, keepalive off, cameras untouched, to
   find the real sleep threshold without the probe keeping them awake. Determines

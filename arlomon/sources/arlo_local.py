@@ -85,6 +85,8 @@ def _first(d: dict[str, Any], keys, default=None):
 
 
 class ArloLocalSource(CameraSource):
+    single_client = True
+
     def __init__(self, options, emit, update) -> None:
         super().__init__(options, emit, update)
         self.api = options.get("api_url", "http://127.0.0.1:5000").rstrip("/")

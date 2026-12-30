@@ -15,6 +15,10 @@ UpdateCamera = Callable[[Camera], Awaitable[None]]
 
 
 class CameraSource(abc.ABC):
+    # True if a camera accepts only one stream client at a time, so recording and
+    # live view must share a single connection (see LiveManager.acquire).
+    single_client = False
+
     def __init__(self, options: dict[str, Any], emit: EmitEvent, update: UpdateCamera) -> None:
         self.options = options
         self.emit = emit                 # call when something happens on a camera

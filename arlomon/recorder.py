@@ -178,6 +178,42 @@ async def record_clip(source: str, out: Path, seconds: int, keepalive=None) -> P
     return best
 
 
+async def record_live(playlist: Path, out: Path, seconds: int, alive, keepalive=None) -> Path | None:
+    """Save a clip from an already-running live stream's HLS, leaving the camera's
+    single RTSP connection alone. `alive()` turning False ends the clip early."""
+    # Start a few segments back: the footage just before we joined is useful.
+    args = [FFMPEG, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+            "-allowed_extensions", "ALL", "-live_start_index", "-3", "-i", str(playlist),
+            "-t", str(seconds), "-map", "0:v:0", "-c", "copy", "-movflags", "+faststart", str(out)]
+    proc = await asyncio.create_subprocess_exec(
+        *args, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.PIPE)
+    ka = asyncio.create_task(_keepalive_loop(keepalive)) if keepalive else None
+    done = asyncio.create_task(proc.communicate())
+    try:
+        deadline = asyncio.get_running_loop().time() + seconds + 15
+        while not done.done():
+            await asyncio.wait({done}, timeout=0.5)
+            if not done.done() and (not alive() or asyncio.get_running_loop().time() > deadline):
+                proc.send_signal(signal.SIGINT)     # ffmpeg finalizes what it has
+                await asyncio.wait({done}, timeout=10)
+                break
+    finally:
+        if ka:
+            ka.cancel()
+            await asyncio.gather(ka, return_exceptions=True)
+        if not done.done():
+            proc.kill()
+        _, err = await done
+    dur = await _duration(out) if out.exists() and out.stat().st_size > MIN_BYTES else 0.0
+    if dur <= 0:
+        log.error("recording from live stream %s failed (%s): %s", playlist.parent.name,
+                  proc.returncode, err.decode(errors="replace")[-300:].strip())
+        out.unlink(missing_ok=True)      # an unplayable file must not look like a clip
+        return None
+    log.info("recorded %.1fs clip for %s (target %ss)", dur, playlist.parent.name, seconds)
+    return out
+
+
 async def extract_thumbnail(clip: Path, out: Path, at: float = 1.0) -> Path | None:
     args = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-ss", str(at), "-i", str(clip),
             "-frames:v", "1", "-vf", "scale=640:-2", "-q:v", "4", str(out)]

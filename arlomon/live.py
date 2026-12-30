@@ -103,6 +103,8 @@ class LiveStream:
         self.proc = proc
         self.started = time.monotonic()
         self.last_used = self.started
+        self.holds = 0               # motion recordings reading this stream
+        self.unwatched = False       # nobody is viewing: close once holds drop to 0
 
     @property
     def playlist(self) -> Path:
@@ -134,6 +136,12 @@ class LiveManager:
         self._locks: dict[str, asyncio.Lock] = {}
         self._last_stop: dict[str, float] = {}
         self._reaper: asyncio.Task | None = None
+        self._closing = False
+
+    @property
+    def can_share(self) -> bool:
+        """Whether recordings can go through this manager's own pipeline."""
+        return bool(GST) and not self.external_hls
 
     @property
     def available(self) -> bool:
@@ -144,6 +152,7 @@ class LiveManager:
             self._reaper = asyncio.create_task(self._reap_loop())
 
     async def shutdown(self) -> None:
+        self._closing = True         # a queued recording must not relaunch a camera
         if self._reaper:
             self._reaper.cancel()
         for cid in list(self.streams):
@@ -200,11 +209,34 @@ class LiveManager:
             st = self.streams.get(camera_id)
             if st and st.alive():
                 st.last_used = time.monotonic()
+                st.unwatched = False
                 return self._info(camera_id)
             if st:
                 await self._stop(camera_id)
             ok = await self._launch(camera_id)
             return self._info(camera_id) if ok else None
+
+    async def acquire(self, camera_id: str) -> LiveStream | None:
+        """Start or join the camera's one stream for a recording. The stream stays
+        up until release(), even if the viewer leaves."""
+        async with self._lock(camera_id):
+            st = self.streams.get(camera_id)
+            if not (st and st.alive()):
+                if st:
+                    await self._stop(camera_id)
+                if not await self._launch(camera_id):
+                    return None
+                st = self.streams[camera_id]
+                st.unwatched = True
+            st.holds += 1
+            return st
+
+    async def release(self, st: LiveStream) -> None:
+        async with self._lock(st.camera_id):
+            st.holds -= 1
+            if (self.streams.get(st.camera_id) is st and st.holds <= 0
+                    and (st.unwatched or not st.alive())):
+                await self._stop(st.camera_id)
 
     def _info(self, camera_id: str) -> dict:
         return {"hls": f"/live/{camera_id}/{PLAYLIST}", "external": False,
@@ -323,6 +355,8 @@ class LiveManager:
             url = Path(url).resolve().as_uri()
         last_err = ""
         for attempt in range(1, LAUNCH_ATTEMPTS + 1):
+            if self._closing:
+                break
             if is_rtsp:
                 await asyncio.sleep(PREROLL_SECONDS)       # give RTSP time to come up
             shutil.rmtree(out_dir, ignore_errors=True)
@@ -373,6 +407,10 @@ class LiveManager:
 
     async def stop(self, camera_id: str) -> None:
         async with self._lock(camera_id):
+            st = self.streams.get(camera_id)
+            if st and st.alive() and st.holds > 0:
+                st.unwatched = True      # still recording; release() will stop it
+                return
             await self._stop(camera_id)
 
     async def _graceful_kill(self, proc) -> None:
@@ -421,6 +459,8 @@ class LiveManager:
             await asyncio.sleep(5)
             now = time.monotonic()
             for cid, st in list(self.streams.items()):
+                if st.holds > 0:         # a recording is reading it; release() cleans up
+                    continue
                 idle = now - st.last_used
                 age = now - st.started
                 if (not st.alive()) or idle > self.idle_timeout or age > self.max_seconds:

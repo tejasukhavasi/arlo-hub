@@ -17,7 +17,7 @@ from .keepalive import KeepAlive
 from .live import LiveManager
 from .models import Camera, CameraEvent, EventKind, Mode, Severity, Signal
 from .notify import Notifier, make_notifiers
-from .recorder import extract_thumbnail, grab_frame, record_clip
+from .recorder import extract_thumbnail, grab_frame, record_clip, record_live
 from .rules import RuleEngine
 from .sources import CameraSource, make_source
 from .store import Store
@@ -259,15 +259,7 @@ class Monitor:
         clip = thumb = None
         detections = []
         if ev.kind in RECORD_KINDS:
-            url = await self.source.stream_url(ev.camera_id)
-            if url:
-                try:
-                    clip = await record_clip(
-                        url, self.store.media_path_for(ev.camera_id, ev.id, ev.ts, ".mp4"),
-                        self.cfg.clip_seconds,
-                        keepalive=lambda: self.source.wake(ev.camera_id))
-                finally:
-                    await self.source.end_stream(ev.camera_id)
+            clip = await self._record(ev)
             if clip:
                 thumb = await extract_thumbnail(clip, self.store.media_path_for(
                     ev.camera_id, ev.id, ev.ts, ".jpg"))
@@ -284,6 +276,32 @@ class Monitor:
         if ev.kind in RECORD_KINDS:
             self._homekit_motion(ev.camera_id)
         await self._emit_signal(signal, thumb)
+
+    async def _record(self, ev: CameraEvent) -> Path | None:
+        cid = ev.camera_id
+        out = self.store.media_path_for(cid, ev.id, ev.ts, ".mp4")
+
+        def keepalive():
+            return self.source.wake(cid)
+
+        if self.source.single_client and self.live and self.live.can_share:
+            # Never open a second connection: record from the shared live stream.
+            st = await self.live.acquire(cid)
+            if not st:
+                return None
+            try:
+                return await record_live(st.playlist, out, self.cfg.clip_seconds,
+                                         st.alive, keepalive=keepalive)
+            finally:
+                await self.live.release(st)
+
+        url = await self.source.stream_url(cid)
+        if not url:
+            return None
+        try:
+            return await record_clip(url, out, self.cfg.clip_seconds, keepalive=keepalive)
+        finally:
+            await self.source.end_stream(cid)
 
     def _homekit_motion(self, camera_id: str) -> None:
         """Pulse the camera's HomeKit motion sensor (on now, off shortly after)."""
