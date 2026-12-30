@@ -7,12 +7,22 @@ Status as of 2026-12-29. Priority: **P1 = high**, **P2 = low**.
 
 - [~] **(Feature) HomeKit (Apple Home) bridge.** **Motion sensors + arm/disarm
   validated on real hardware (2026-12-29)** — paired, motion sensors trip, and
-  arm/disarm is bidirectional with arlomon's mode. Remaining: **camera live view**
-  (set `cameras: true`) and **HKSV** (later). Live view is the fragile part — it
-  competes for the camera's single RTSP client and depends on streaming reliability
-  (P2); expect to iterate. Setup/validation in `docs/homekit.md`. (Fixes shipped:
-  pincode passed to the HAP driver, advertise on the home-LAN IP,
-  `requirements-homekit.txt`.)
+  arm/disarm is bidirectional with arlomon's mode. Setup/validation in
+  `docs/homekit.md`. (Fixes shipped: pincode passed to the HAP driver, advertise on
+  the home-LAN IP, `requirements-homekit.txt`.)
+  - [ ] **Camera live view — blocked on a pyhap options bug.** With `cameras: true`,
+    every camera accessory fails to construct: `pyhap/camera.py
+    get_supported_video_stream_config → tlv.encode → TypeError: object of type 'int'
+    has no len()`. The `options` dict built in `homekit.py start()` (video codec
+    profiles/levels + `_resolutions(...)`) doesn't match pyhap 4.x's expected schema.
+    Caught per-camera, so the bridge + motion + security still start (just no camera
+    tiles, + 3 startup tracebacks). Fix needs: match pyhap's real camera options
+    schema (verify against HAP-python's camera example), and confirm whether a HomeKit
+    camera must be a **standalone/unbridged** accessory rather than added to the
+    bridge. NOTE: earlier "can't be bridged" claim was unverified — construction fails
+    before that matters. Also still gated by RTSP streaming reliability (P2).
+  - [ ] HomeKit Secure Video (HKSV) — later.
+  - Meanwhile keep `homekit.cameras: false` to avoid the startup tracebacks.
 
 - [ ] **(Feature) Autonomous deploy + validation cycle — "self-shepherding".** Let
   Claude run the full push → deploy → validate → fix / roll-back → report loop on
