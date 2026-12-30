@@ -54,6 +54,26 @@ Status as of 2026-12-29. Priority: **P1 = high**, **P2 = low**.
   - [ ] **Phase 0 (prereq) — Claude Code on the Pi.** Installed 2026-12-29
     (v2.1.358); needs login (paid plan) + a `CLAUDE.md` operator playbook.
 
+- [ ] **(Major feature) Audio + full two-way conversation.** Hear a camera and talk
+  back through it at the same time, from the web app and Apple Home. Today live view
+  is video-only, and the web "Call" button (`arlomon/talk.py`, `web/call.js`, off by
+  default via `audio.talk_enabled`) only sends browser mic → camera speaker; it is
+  untested on a real camera and plays nothing back.
+  - [ ] **Find out what the hardware allows (do first).** On a healthy camera: does
+    its RTSP stream carry an audio track, and in what codec? Does the existing
+    talk-back reach the speaker (RTP G.711 µ-law, UDP 5000)? The arlo-cam-api fork
+    warns that sending audio while video is streaming tends to kill the audio; if
+    that holds, simultaneous talk + live video needs another approach.
+  - [ ] **Listen:** carry camera audio through the live HLS pipeline (`live.py`), then
+    into recorded clips.
+  - [ ] **Two-way in the web app:** play camera audio during a call, with echo
+    cancellation. HLS lags by seconds, too slow for conversation, so this likely needs
+    a low-latency path (WebRTC, e.g. go2rtc/MediaMTX). Browser mic access needs HTTPS.
+  - [ ] **Apple Home:** send audio in the HomeKit stream (currently `-an`) and accept
+    talk-back (pyhap has a talkback receiver).
+  - Constraints: one RTSP client per camera, so audio must share the existing live
+    session; watch battery drain and the RTSP wedge.
+
 ## P2 — lower priority
 
 ### Streaming / wedge reliability
