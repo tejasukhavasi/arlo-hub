@@ -5,16 +5,14 @@ Status as of 2026-12-29. Priority: **P1 = high**, **P2 = low**.
 
 ## P1 — high priority
 
-- [~] **(Feature) HomeKit (Apple Home) bridge.** Code ready + hardened; **needs
-  on-Pi install + pairing + validation**. Done: fixed the pairing bug (pincode is
-  now passed to the HAP driver — was logging a PIN it never set), advertise on the
-  home-LAN IP (multi-homed Pi: camera AP + LAN), `requirements-homekit.txt`, setup
-  guide `docs/homekit.md`, example config defaults `cameras: false`. Bring-up order:
-  (1) `.venv/bin/pip install -r requirements-homekit.txt`, (2) set `homekit.enabled:
-  true` (motion + security first), restart, pair with `031-45-154`, (3) validate
-  motion + arm/disarm, (4) **later** `cameras: true` for live view. Camera live view
-  is the fragile part — it competes for the camera's single RTSP client and depends
-  on streaming reliability (P2); HKSV is a later phase.
+- [~] **(Feature) HomeKit (Apple Home) bridge.** **Motion sensors + arm/disarm
+  validated on real hardware (2026-12-29)** — paired, motion sensors trip, and
+  arm/disarm is bidirectional with arlomon's mode. Remaining: **camera live view**
+  (set `cameras: true`) and **HKSV** (later). Live view is the fragile part — it
+  competes for the camera's single RTSP client and depends on streaming reliability
+  (P2); expect to iterate. Setup/validation in `docs/homekit.md`. (Fixes shipped:
+  pincode passed to the HAP driver, advertise on the home-LAN IP,
+  `requirements-homekit.txt`.)
 
 - [ ] **(Feature) Autonomous deploy + validation cycle — "self-shepherding".** Let
   Claude run the full push → deploy → validate → fix / roll-back → report loop on
