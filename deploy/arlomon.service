@@ -18,6 +18,9 @@ WorkingDirectory=/home/teja/arlo-monitor
 ExecStart=/home/teja/arlo-monitor/.venv/bin/python -m arlomon --config /home/teja/arlo-monitor/config.yaml
 Restart=always
 RestartSec=5
+# Send SIGTERM only to arlomon, not to its gst/ffmpeg children, so the app can close
+# each camera's RTSP session cleanly. Leftovers are SIGKILLed once it has exited.
+KillMode=mixed
 
 [Install]
 WantedBy=multi-user.target
