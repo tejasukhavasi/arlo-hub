@@ -1,22 +1,9 @@
 # arlomon — TODO / feature backlog
 
-Status as of 2026-12-28. Priority: **P1 = high**, **P2 = low**.
+Status as of 2026-12-29. Priority: **P1 = high**, **P2 = low**.
 `[ ]` open, `[x]` done, `[~]` in progress / needs validation.
 
 ## P1 — high priority
-
-- [ ] **(Bug) Snapshot tile doesn't persist / isn't shared across clients.** After
-  taking a snapshot, the camera thumbnail differs per client — one image on the
-  phone, a different one on the Mac — and it isn't preserved as *the* server-side
-  thumbnail; the update looks client-local. Likely cause: a manual snapshot updates
-  only the requesting client's in-memory `cam.snapshot_url` / `snapshot_ts` in
-  `web/app.js` and is **not broadcast over the live bus** (motion-alert thumbs are
-  broadcast via `{"type":"camera"}`, snapshots aren't), so other clients keep what
-  they last had until they re-fetch `/api/cameras`; per-client image caching on
-  `/media/snapshots/<id>.jpg` compounds it. Fix: make the server the single source
-  of truth — `service.snapshot` publishes a camera update to all clients after
-  saving, and `/api/cameras` always returns the freshest, cache-busted
-  `snapshot_url`+`snapshot_ts`. Reported 2026-12-28.
 
 - [ ] **(Feature) HomeKit (Apple Home) bridge** — phase 1: motion sensors +
   arm/disarm + live view; HomeKit Secure Video later. Code is scaffolded
@@ -42,7 +29,19 @@ Status as of 2026-12-28. Priority: **P1 = high**, **P2 = low**.
   Node + Claude Code CLI on the Pi + auth, then a `CLAUDE.md` playbook + scripts +
   systemd timer (Claude writes/pushes those). Build order: rails first
   (deploy/validate/rollback/status contract), then the on-Pi operator. **Absorbs the
-  old "self-healing agent" item.**
+  old "self-healing agent" item.** Full design: **`docs/orchestration.md`** (Pi-Claude
+  primary across all tiers; off-box Claude = break-glass; two-plane model).
+  - [x] **Phase 1 — observe-only rails (shipped 2026-12-29).** `/api/healthz`
+    (side-effect-free health model in `Monitor.health_snapshot`), `pi/healer.py`
+    (stdlib-only, edge-triggered detection → ntfy + `data/incidents.jsonl`, no
+    actions), systemd supervision + restart circuit breaker (`StartLimitBurst`),
+    `deploy/healer.service`. **Needs deploy + real-world validation on the Pi.**
+  - [ ] **Phase 2 — assisted recovery.** Tier-0 deterministic restart-on-health-fail
+    with notification; Pi-Claude triages but only proposes.
+  - [ ] **Phase 3 — closed loop.** Allowlisted autonomous actions; `ops/validate.py`
+    smoke suite + last-known-good rollback; `ops/status.json` contract; merge gate.
+  - [ ] **Phase 0 (prereq) — Claude Code on the Pi.** Installed 2026-12-29
+    (v2.1.358); needs login (paid plan) + a `CLAUDE.md` operator playbook.
 
 ## P2 — lower priority
 
@@ -91,6 +90,12 @@ Status as of 2026-12-28. Priority: **P1 = high**, **P2 = low**.
 
 ## Done (recent)
 
+- [x] **(Bug) Snapshot tile now persists + is shared across clients** (fixed
+  2026-12-29). `service.snapshot` broadcasts `snapshot_ts` alongside `snapshot_url`
+  over the live bus so every client's "newest wins" tile switches to the new
+  snapshot; `/api/cameras` cache-busts `snapshot_url`; `store.save_snapshot` returns
+  one shared timestamp so the broadcast and a later reload agree.
+- [x] **Orchestration Phase 1 (observe-only rails)** — see the P1 item + design doc.
 - [x] Live view: keep-stream-on fix, then **gentle streaming** (clean SIGINT teardown,
   no retry bursts, cooldown).
 - [x] Snapshots: decode via HLS playlist (active) / clean `_launch` (cold); real JPEGs
@@ -118,6 +123,11 @@ Status as of 2026-12-28. Priority: **P1 = high**, **P2 = low**.
 - Base station (brianschrameck/arlo-cam-api) API on `:5000`; its `/userstreamactive`
   route is a **no-op stub** — use `/registerset {"UserStreamActive":1}` (what arlomon
   does).
-- Deploy to the Pi: `bash ~/src/arlo-monitor/deploy/push-to-pi.sh`. GitHub: Claude
-  pushes directly to `github.com/tejasukhavasi/arlo-hub` (GitHub App installed) — no
-  bundle needed.
+- Deploy to the Pi: the Pi is now a **git checkout**, so deploy is
+  `cd ~/arlo-monitor && bash deploy/update.sh` (does `git pull --ff-only` + restart).
+  Claude pushes directly to `github.com/tejasukhavasi/arlo-hub` (GitHub App
+  installed); the repo is **public**, so the Pi pulls anonymously over HTTPS — no key
+  needed. The Mac `push-to-pi.sh` tarball path still works as a fallback.
+- Health probe: `GET /api/healthz` (open, no token) returns the full health model.
+  The observe-only watchdog is `pi/healer.py` / `healer.service`; incidents land in
+  `data/incidents.jsonl`. Kill switch for future action phases: `AUTOPILOT_OFF` file.

@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import shutil
 import time
+import urllib.parse
 from pathlib import Path
 
 from .bus import Bus
@@ -50,6 +53,7 @@ class Monitor:
         self._busy: dict[str, asyncio.Lock] = {}
         self._tasks: list[asyncio.Task] = []
         self._inflight: set[asyncio.Task] = set()
+        self._started: float | None = None
         if self.store.get_setting("mode") is None:
             self.store.set_setting("mode", cfg.initial_mode.value)
 
@@ -63,8 +67,103 @@ class Monitor:
         self.bus.publish("live", {"type": "mode", "mode": mode.value})
         self.homekit.on_mode(mode.value)
 
+    # ---- health ------------------------------------------------------
+    @staticmethod
+    async def _tcp_ok(host: str | None, port: int, timeout: float = 1.5) -> bool:
+        """Can we open a TCP connection? Proves a listener (e.g. the base
+        station Flask API) is accepting, without assuming any HTTP route."""
+        if not host:
+            return False
+        try:
+            fut = asyncio.open_connection(host, port)
+            _, writer = await asyncio.wait_for(fut, timeout)
+            writer.close()
+            with contextlib.suppress(Exception):
+                await writer.wait_closed()
+            return True
+        except Exception:
+            return False
+
+    async def health_snapshot(self) -> dict:
+        """A cheap, side-effect-free view of system health for the healer and
+        the /api/healthz probe. Must never trigger a snapshot or stream: an
+        active probe is exactly what churns cameras toward the RTSP wedge, so
+        this only reads already-recorded state (freshness, battery, disk)."""
+        now = time.time()
+        rules = self.cfg.rules
+        stale_after = max(60, rules.offline_after_minutes * 60)
+
+        cams, online, stale, low_batt = [], 0, 0, 0
+        for c in self.store.list_cameras():
+            if self.store.camera_disabled(c.id):
+                continue
+            age = (now - c.last_seen) if c.last_seen else None
+            _, s_ts = self.store.snapshot_info(c.id)
+            ka = self.keepalive.tuners.get(c.id)
+            is_stale = age is None or age > stale_after
+            if c.online and not is_stale:
+                online += 1
+            if is_stale:
+                stale += 1
+            if c.battery is not None and c.battery <= rules.battery_low_percent:
+                low_batt += 1
+            cams.append({
+                "id": c.id, "name": c.name, "online": bool(c.online), "stale": is_stale,
+                "last_seen_age_s": round(age, 1) if age is not None else None,
+                "battery": c.battery, "signal": c.signal,
+                "reachable": ka.reachable if ka else None,
+                "charging": (c.extra or {}).get("charging"),
+                "snapshot_age_s": round(now - s_ts, 1) if s_ts else None,
+            })
+
+        cam_api = None
+        api_url = getattr(self.source, "api", None)
+        if api_url:
+            p = urllib.parse.urlparse(api_url)
+            cam_api = await self._tcp_ok(p.hostname, p.port or 5000)
+
+        disk, disk_ok = {}, True
+        try:
+            du = shutil.disk_usage(self.store.media_dir)
+            disk = {"free_gb": round(du.free / 2 ** 30, 2),
+                    "used_pct": round(100 * du.used / du.total, 1)}
+            disk_ok = du.free > 2 * 2 ** 30
+        except Exception:
+            pass
+
+        temp = None
+        try:
+            raw = Path("/sys/class/thermal/thermal_zone0/temp").read_text().strip()
+            temp = round(int(raw) / 1000, 1)
+        except Exception:
+            pass
+
+        checks = {
+            "app": True,
+            "cam_api": cam_api is not False,       # None (n/a, e.g. simulated) counts ok
+            "disk_ok": disk_ok,
+            "temp_ok": temp is None or temp < 82.0,
+            "cameras_fresh": stale == 0,
+        }
+        return {
+            "ok": all(checks.values()),
+            "ts": now,
+            "mode": self.mode.value,
+            "uptime_s": round(now - self._started, 1) if self._started else None,
+            "service": {"arlomon": True, "cam_api": cam_api},
+            "cameras": cams,
+            "camera_summary": {"total": len(cams), "online": online,
+                               "stale": stale, "low_battery": low_batt},
+            "disk": disk,
+            "cpu_temp_c": temp,
+            "live_subscribers": len(self.bus._subs.get("live", ())),
+            "ntfy_configured": bool(self.cfg.ntfy.url),
+            "checks": checks,
+        }
+
     # ---- lifecycle ---------------------------------------------------
     async def start(self) -> None:
+        self._started = time.time()
         await self.source.start()
         if self.live:
             self.live.start()

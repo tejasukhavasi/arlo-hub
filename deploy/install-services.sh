@@ -27,7 +27,7 @@ if [ ! -f /etc/hostapd/arlo-test.conf ]; then
 fi
 
 # 3. Template + install unit files (replace the baked-in teja/home paths).
-for unit in arlo-ap.service arlo-cam-api.service arlomon.service; do
+for unit in arlo-ap.service arlo-cam-api.service arlomon.service healer.service; do
   sed -e "s#/home/teja#$RUN_HOME#g" -e "s#User=teja#User=$RUN_USER#g" \
       -e "s#Group=teja#Group=$RUN_USER#g" \
       "$REPO/deploy/$unit" > "$UNIT_DIR/$unit"
@@ -39,9 +39,11 @@ systemctl daemon-reload
 
 # 4. Enable (but don't necessarily start) the services.
 systemctl enable arlomon.service
+systemctl enable healer.service          # observe-only watchdog; safe to run
 echo
 echo "Done. Next:"
 echo "  sudo systemctl start arlomon           # the app + web UI (safe any time)"
+echo "  sudo systemctl start healer            # observe-only watchdog (safe any time)"
 echo "  # When you're ready to move the cameras onto the Pi (SmartHub OFF):"
 echo "  sudo systemctl enable --now arlo-ap arlo-cam-api"
 echo "  # To hand the cameras back to the SmartHub:"

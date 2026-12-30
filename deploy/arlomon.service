@@ -5,6 +5,11 @@
 Description=Arlo Monitor
 After=network-online.target arlo-cam-api.service
 Wants=network-online.target
+# Circuit breaker: if the app crash-loops (5 starts in 5 min) stop retrying and
+# let the unit go failed, rather than hammering a restart that can itself churn
+# the cameras. The healer then detects app_unreachable and pages.
+StartLimitIntervalSec=300
+StartLimitBurst=5
 
 [Service]
 User=teja

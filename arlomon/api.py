@@ -27,7 +27,7 @@ log = logging.getLogger(__name__)
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 COOKIE = "arlomon_token"
-OPEN_PATHS = ("/api/login", "/api/health", "/manifest.webmanifest", "/sw.js", "/icon.svg", "/hooks/")
+OPEN_PATHS = ("/api/login", "/api/health", "/api/healthz", "/manifest.webmanifest", "/sw.js", "/icon.svg", "/hooks/")
 
 
 class TokenAuth(BaseHTTPMiddleware):
@@ -61,6 +61,10 @@ def create_app(cfg: Config, monitor: Monitor | None = None) -> Starlette:
 
     async def health(_):
         return JSONResponse({"ok": True, "mode": mon.mode.value})
+
+    async def healthz(_):
+        """Detailed, side-effect-free health for the healer daemon."""
+        return JSONResponse(await mon.health_snapshot())
 
     async def login(request: Request):
         body = await request.json()
@@ -244,6 +248,7 @@ def create_app(cfg: Config, monitor: Monitor | None = None) -> Starlette:
 
     routes = [
         Route("/api/health", health),
+        Route("/api/healthz", healthz),
         Route("/api/login", login, methods=["POST"]),
         Route("/api/cameras", cameras),
         Route("/api/cameras/{id}", update_camera, methods=["PUT"]),

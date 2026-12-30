@@ -1,0 +1,21 @@
+# arlomon healer -- Phase 1: observe-only watchdog. Installed by
+# deploy/install-services.sh. It polls /api/healthz, logs/notifies on state
+# changes, and records incidents. It takes NO corrective action in this phase.
+#   sudo systemctl status healer
+#   journalctl -u healer -f
+[Unit]
+Description=Arlo Monitor Healer (observe-only)
+After=network-online.target arlomon.service
+Wants=arlomon.service
+
+[Service]
+User=teja
+Group=teja
+WorkingDirectory=/home/teja/arlo-monitor
+# Use the venv python so PyYAML is available to read ntfy/auth from config.yaml.
+ExecStart=/home/teja/arlo-monitor/.venv/bin/python pi/healer.py --interval 30
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
